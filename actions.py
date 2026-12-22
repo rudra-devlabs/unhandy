@@ -26,6 +26,9 @@ MOUSEEVENTF_ABSOLUTE = 0x8000
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
+MAPVK_VK_TO_VSC = 0
+KEY_TAP_HOLD_MS = 25
+RUN_STEPS_KEY_GAP_MS = 65
 
 WHEEL_DELTA = 120
 VK_ESCAPE = 0x1B
@@ -568,7 +571,7 @@ DIRECT_TOOL_DECLARATIONS: list[dict[str, Any]] = [
     {
         "name": "close_tab",
         "behavior": "BLOCKING",
-        "description": "Close one or multiple numbered tabs at once in an open browser window (1-based tab_numbers from list_tabs).",
+        "description": "Close one or multiple tabs in an open browser window by 1-based tab_numbers or tab_title substring.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -579,7 +582,25 @@ DIRECT_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                     "description": "One or more 1-based tab numbers to close (e.g. [2] or [2, 4, 5]).",
                 },
                 "tab_number": {"type": "INTEGER", "description": "Single 1-based tab number (if tab_numbers is not passed)."},
+                "tab_title": {"type": "STRING", "description": "Optional tab title substring to match (or 'active')."},
                 "hwnd": {"type": "INTEGER", "description": "Optional browser hwnd handle from list_windows()."},
+            },
+        },
+    },
+    {
+        "name": "close",
+        "behavior": "BLOCKING",
+        "description": "Close ANY open window or browser tab cleanly: pass app/target name, hwnd, tab_number/tab_numbers, or tab_title.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "target": {"type": "STRING", "description": "App/window title/exe, 'active tab', or 'tab 2'."},
+                "app": {"type": "STRING", "description": "Optional app/window name or exe (e.g. 'notepad', 'brave')."},
+                "hwnd": {"type": "INTEGER", "description": "Optional window hwnd handle from list_windows()."},
+                "tab_numbers": {"type": "ARRAY", "items": {"type": "INTEGER"}, "description": "1-based tab numbers to close."},
+                "tab_number": {"type": "INTEGER", "description": "Single 1-based tab number."},
+                "tab_title": {"type": "STRING", "description": "Tab title substring to match (or 'active')."},
+                "window_query": {"type": "STRING", "description": "Optional browser window match for tab closes."},
             },
         },
     },
@@ -736,6 +757,104 @@ DIRECT_TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 },
             },
             "required": ["category", "note_match"],
+        },
+    },
+    {
+        "name": "start_loop",
+        "behavior": "BLOCKING",
+        "description": (
+            "Start a managed continuous/multi-step loop that keeps auto-ticking with fresh screen state until "
+            "stop_condition is met, max_steps/for_time/till_time expires, or the user says stop / presses Esc. "
+            "Great for turn-based games (e.g. 'play 2048 for 5 minutes' or 'till 2 am'), repetitive workflows "
+            "(e.g. 'delete every spam email asking before each'), or long multi-step tasks. "
+            "Continue ticks silently (zero speech/text narration) unless the task explicitly requires repetitive user interaction."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "goal": {"type": "STRING", "description": "What the loop is trying to do."},
+                "stop_condition": {"type": "STRING", "description": "When to stop (e.g. 'score reaches 100', 'no spam emails left', 'user says stop')."},
+                "needs_confirmation": {"type": "BOOLEAN", "description": "Set true when each item/step requires asking the user before proceeding or repetitive back-and-forth user interaction via ask_user_confirm."},
+                "max_steps": {"type": "INTEGER", "description": "Optional max loop iterations (e.g. 50). Can be combined with for_time or till_time."},
+                "for_time": {"type": "STRING", "description": "Optional duration limit, e.g. '5 minutes', '1h 30m', '90s'."},
+                "till_time": {"type": "STRING", "description": "Optional wall-clock stop time, e.g. '2 am', '14:30', '6:15 PM'."},
+                "tick_delay_ms": {"type": "INTEGER", "description": "Optional pause between ticks in ms (100-5000, default 350)."},
+            },
+            "required": ["goal"],
+        },
+    },
+    {
+        "name": "record_loop_progress",
+        "behavior": "BLOCKING",
+        "description": "Record a completed item/milestone in the active loop (e.g. deleted email subject, current score).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "item": {"type": "STRING", "description": "Short description of the completed item or milestone."},
+            },
+            "required": ["item"],
+        },
+    },
+    {
+        "name": "ask_user_confirm",
+        "behavior": "BLOCKING",
+        "description": (
+            "Pause the active loop and ask the user for confirmation before proceeding with a destructive/sensitive item "
+            "(e.g. before deleting an email, state its subject and ask 'Should I delete this?')."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "question": {"type": "STRING", "description": "Clear question to speak/show to the user (include relevant details like email subject)."},
+                "context": {"type": "STRING", "description": "Optional short context for resuming after the user answers."},
+            },
+            "required": ["question"],
+        },
+    },
+    {
+        "name": "stop_loop",
+        "behavior": "BLOCKING",
+        "description": "Stop the currently running continuous loop (and optional reason).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "reason": {"type": "STRING", "description": "Why the loop is stopping."},
+            },
+        },
+    },
+    {
+        "name": "watch_screen",
+        "behavior": "BLOCKING",
+        "description": (
+            "Watch the screen passively in the background using a lightweight fast vision model (zero Live context bloat) "
+            "and execute an action immediately the moment a visual condition appears (e.g. 'Elon Musk comes on stage' -> 'press_space'). "
+            "Supports for_time, till_time, and max_seconds."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "condition": {"type": "STRING", "description": "Visual condition to detect on screen."},
+                "action_on_match": {
+                    "type": "STRING",
+                    "description": "Action to fire immediately on match: 'press_space' (default), 'pause_media', 'press_k', 'press_enter', 'press_escape', 'mute', 'notify_only', or 'key:<name>'.",
+                },
+                "interval_ms": {"type": "INTEGER", "description": "Polling interval in ms (400-10000, default 1000)."},
+                "for_time": {"type": "STRING", "description": "Optional watch duration, e.g. '5 minutes', '1 hour'."},
+                "till_time": {"type": "STRING", "description": "Optional wall-clock stop time, e.g. '2 am', '14:30'."},
+                "max_seconds": {"type": "INTEGER", "description": "Fallback max watch seconds if no for_time/till_time (default 600)."},
+            },
+            "required": ["condition"],
+        },
+    },
+    {
+        "name": "stop_watch",
+        "behavior": "BLOCKING",
+        "description": "Stop the active background screen watcher.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "reason": {"type": "STRING", "description": "Optional stop reason."},
+            },
         },
     },
 ]
@@ -992,9 +1111,13 @@ class DesktopActionExecutor:
         flags = KEYEVENTF_KEYUP if key_up else 0
         if vk in EXTENDED_VKS:
             flags |= KEYEVENTF_EXTENDEDKEY
+        try:
+            scan = int(_user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)) & 0xFFFF
+        except (TypeError, ValueError, AttributeError):
+            scan = 0
         return INPUT(
             type=INPUT_KEYBOARD,
-            ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=0),
+            ki=KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0),
         )
 
     def _resolve_vk(self, key: str) -> int:
@@ -1007,12 +1130,143 @@ class DesktopActionExecutor:
                 return res & 0xFF
         raise ValueError(f"Unknown key: {key!r}")
 
+    def _release_stuck_alt(self) -> None:
+        """Release Alt if logically stuck down (prevents Notepad KeyTips eating typed letters)."""
+        try:
+            for vk in (0xA4, 0xA5, 0x12):  # VK_LMENU, VK_RMENU, VK_MENU
+                if _user32.GetAsyncKeyState(vk) & 0x8000:
+                    flags = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk == 0xA5 else 0)
+                    _send_inputs([INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=0))])
+        except Exception:
+            pass
+
+    @staticmethod
+    def _clipboard_paste_helper(text: str, paste_fn: Callable[[], None]) -> bool:
+        """Safely paste `text` via CF_UNICODETEXT + Ctrl+V, preserving any prior text clipboard.
+
+        Returns False (without clobbering images/files) if clipboard holds non-text data or is busy.
+        """
+        CF_UNICODETEXT = 13
+        CF_BITMAP = 2
+        CF_DIB = 8
+        CF_HDROP = 15
+        GMEM_MOVEABLE = 0x0002
+
+        k32 = ctypes.windll.kernel32
+        u32 = ctypes.windll.user32
+        u32.OpenClipboard.argtypes = [wintypes.HWND]
+        u32.OpenClipboard.restype = wintypes.BOOL
+        u32.CloseClipboard.argtypes = []
+        u32.CloseClipboard.restype = wintypes.BOOL
+        u32.EmptyClipboard.argtypes = []
+        u32.EmptyClipboard.restype = wintypes.BOOL
+        u32.GetClipboardData.argtypes = [wintypes.UINT]
+        u32.GetClipboardData.restype = wintypes.HANDLE
+        u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        u32.SetClipboardData.restype = wintypes.HANDLE
+        u32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+        u32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+        k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        k32.GlobalAlloc.restype = wintypes.HGLOBAL
+        k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        k32.GlobalLock.restype = ctypes.c_void_p
+        k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        k32.GlobalUnlock.restype = wintypes.BOOL
+        k32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+        k32.GlobalFree.restype = wintypes.HGLOBAL
+
+        def _open_retry() -> bool:
+            for _ in range(5):
+                if u32.OpenClipboard(None):
+                    return True
+                time.sleep(0.01)
+            return False
+
+        def _write_locked(val: str) -> bool:
+            raw = (val + "\0").encode("utf-16-le")
+            hmem = k32.GlobalAlloc(GMEM_MOVEABLE, len(raw))
+            if not hmem:
+                return False
+            ptr = k32.GlobalLock(hmem)
+            if not ptr:
+                k32.GlobalFree(hmem)
+                return False
+            ctypes.memmove(ptr, raw, len(raw))
+            k32.GlobalUnlock(hmem)
+            u32.EmptyClipboard()
+            if not u32.SetClipboardData(CF_UNICODETEXT, hmem):
+                k32.GlobalFree(hmem)
+                return False
+            return True
+
+        saved_text: Optional[str] = None
+        has_prev_text = False
+        if not _open_retry():
+            return False
+        try:
+            # Never clobber an image or copied file sitting on the user's clipboard.
+            if (
+                u32.IsClipboardFormatAvailable(CF_BITMAP)
+                or u32.IsClipboardFormatAvailable(CF_DIB)
+                or u32.IsClipboardFormatAvailable(CF_HDROP)
+            ):
+                return False
+            if u32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+                h_prev = u32.GetClipboardData(CF_UNICODETEXT)
+                if h_prev:
+                    p_prev = k32.GlobalLock(h_prev)
+                    if p_prev:
+                        try:
+                            saved_text = ctypes.wstring_at(p_prev)
+                            has_prev_text = True
+                        finally:
+                            k32.GlobalUnlock(h_prev)
+            normalized = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+            if not _write_locked(normalized):
+                return False
+        finally:
+            u32.CloseClipboard()
+
+        try:
+            paste_fn()
+            time.sleep(0.08)
+        finally:
+            if _open_retry():
+                try:
+                    if has_prev_text and saved_text is not None:
+                        _write_locked(saved_text)
+                    else:
+                        u32.EmptyClipboard()
+                finally:
+                    u32.CloseClipboard()
+        return True
+
     def _type_unicode(self, text: str) -> None:
-        pos = self._get_cursor_pos() if text and self._on_visual else None
+        if not text:
+            return
+        pos = self._get_cursor_pos() if self._on_visual else None
         if pos:
             self._notify_visual(*pos, 'type start')
         try:
-            self._send_unicode_chars(text)
+            self._release_stuck_alt()
+            use_paste = (len(text) >= 12 or "\n" in text) and os.name == "nt"
+            pasted = False
+            if use_paste:
+                def _do_paste() -> None:
+                    ctrl_vk = VK_MAP["ctrl"]
+                    v_vk = VK_MAP["v"]
+                    _send_inputs([self._key_event(ctrl_vk, key_up=False)])
+                    try:
+                        time.sleep(0.015)
+                        self._tap_vk(v_vk, hold_ms=20)
+                    finally:
+                        _send_inputs([self._key_event(ctrl_vk, key_up=True)])
+                try:
+                    pasted = self._clipboard_paste_helper(text, _do_paste)
+                except Exception:
+                    pasted = False
+            if not pasted:
+                self._send_unicode_chars(text)
         finally:
             if pos:
                 self._notify_visual(*pos, 'type end')
@@ -1050,10 +1304,15 @@ class DesktopActionExecutor:
                     )
                 )
             _send_inputs(evs)
-            time.sleep(0.0015)
+            time.sleep(0.005)
 
-    def _tap_vk(self, vk: int) -> None:
-        _send_inputs([self._key_event(vk, key_up=False), self._key_event(vk, key_up=True)])
+    def _tap_vk(self, vk: int, hold_ms: int = KEY_TAP_HOLD_MS) -> None:
+        _send_inputs([self._key_event(vk, key_up=False)])
+        try:
+            if hold_ms > 0:
+                time.sleep(hold_ms / 1000.0)
+        finally:
+            _send_inputs([self._key_event(vk, key_up=True)])
 
     def tap_key(self, key_name: str) -> None:
         self._tap_vk(self._resolve_vk(key_name))
@@ -1281,14 +1540,37 @@ class DesktopActionExecutor:
         x_key: str = "x",
         y_key: str = "y",
     ) -> tuple[int, int, dict[str, Any]]:
-        """Resolve a target from UIA element_id if provided, otherwise from normalized (x, y)."""
+        """Resolve a target from UIA element_id if provided, otherwise from normalized (x, y).
+
+        When BOTH element_id and explicit (x, y) are supplied (common on sliders or when the model
+        guesses a stale/wrong element_id), honor the explicit (x, y) coordinates instead of snapping
+        blindly to the wrong button center.
+        """
         raw_id = args.get(id_key)
+        has_xy = x_key in args and y_key in args and args[x_key] is not None and args[y_key] is not None
         if raw_id is not None:
             eid = int(raw_id)
+            if eid <= 0:
+                if has_xy:
+                    return self._resolve_target_px(args[x_key], args[y_key], args.get("target_name"))
+                raise ValueError(f"Provide a positive {id_key} or both {x_key} and {y_key}")
             el = self._id_lookup(eid) if self._id_lookup is not None else None
             if el is None:
+                if has_xy:
+                    px, py, meta = self._resolve_target_px(args[x_key], args[y_key], args.get("target_name"))
+                    meta["ignored_element_id"] = eid
+                    return px, py, meta
                 raise ValueError(f"UIA {id_key}={eid} not found in current snapshot; call observe_ui to refresh")
             label = (el.name or el.auto_id or f"element #{eid}").strip()
+            if has_xy:
+                raw_px, raw_py = self._norm_to_px(args[x_key], args[y_key])
+                pad = 8
+                inside = (el.left - pad) <= raw_px <= (el.right + pad) and (el.top - pad) <= raw_py <= (el.bottom + pad)
+                if inside:
+                    return raw_px, raw_py, {"element_id": eid, "clicked": label, "raw_px": raw_px, "raw_py": raw_py}
+                px, py, meta = self._resolve_target_px(args[x_key], args[y_key], args.get("target_name"))
+                meta["ignored_element_id"] = eid
+                return px, py, meta
             expected_name = str(args.get("target_name") or "").strip().lower()
             if expected_name:
                 actual_name = (el.name or "").strip().lower()
@@ -1303,7 +1585,7 @@ class DesktopActionExecutor:
                         f"UIA {id_key}={eid} changed: expected '{args.get('target_name')}', found '{label}'; refresh UIA snapshot"
                     )
             return el.cx, el.cy, {"element_id": eid, "clicked": label}
-        if x_key in args and y_key in args and args[x_key] is not None and args[y_key] is not None:
+        if has_xy:
             return self._resolve_target_px(args[x_key], args[y_key], args.get("target_name"))
         raise ValueError(f"Provide {id_key} or both {x_key} and {y_key}")
 
@@ -1365,7 +1647,11 @@ class DesktopActionExecutor:
                         if button == "right" and clicks == 1:
                             verb = "Right-clicked"
                     target_desc = f"'{snap_meta['clicked']}' " if snap_meta.get("clicked") else ""
-                    res["summary"] = f"{verb} {target_desc}at ({px}, {py})".strip()
+                    extra = ""
+                    if not snap_meta.get("clicked") and snap_meta.get("element_id") is None and button == "left":
+                        res["empty_space"] = True
+                        extra = " (NOTE: no clickable UI element at this point — check the frame if you missed empty space)"
+                    res["summary"] = f"{verb} {target_desc}at ({px}, {py}){extra}".strip()
                 return res
 
             if name == "move_mouse":
@@ -1387,14 +1673,31 @@ class DesktopActionExecutor:
                 return self._run_drag_px(x1, y1, x2, y2, duration_ms=duration_ms, button=button)
 
             if name == "scroll":
-                if args.get("element_id") is not None or ("x" in args and "y" in args and args["x"] is not None and args["y"] is not None):
-                    px, py, _ = self._resolve_element_or_coords(args)
+                sw, sh = _screen_size()
+                redirected = False
+                raw_eid = args.get("element_id")
+                has_valid_eid = False
+                if raw_eid is not None:
+                    try:
+                        has_valid_eid = int(raw_eid) > 0
+                    except (TypeError, ValueError):
+                        has_valid_eid = False
+                has_xy = "x" in args and "y" in args and args["x"] is not None and args["y"] is not None
+                if has_valid_eid or has_xy:
+                    scroll_args = args if has_valid_eid else {k: v for k, v in args.items() if k != "element_id"}
+                    px, py, _ = self._resolve_element_or_coords(scroll_args)
+                    # Guard against scrolling fixed top chrome (tab bar / search header).
+                    if py < 140:
+                        px, py = sw // 2, sh // 2
+                        redirected = True
                 else:
-                    sw, sh = _screen_size()
                     px, py = sw // 2, sh // 2
                 dy, dx, _ = self.resolve_scroll_delta(args)
                 smooth = bool(args.get("smooth", True))
-                return self._scroll_px(px, py, dy, dx=dx, smooth=smooth)
+                res = self._scroll_px(px, py, dy, dx=dx, smooth=smooth)
+                if redirected and isinstance(res, dict):
+                    res["redirected_from_header"] = True
+                return res
 
             if name == "type_text":
                 text = str(args.get("text", ""))
@@ -1556,6 +1859,7 @@ class DesktopActionExecutor:
         disallowed = {"run_steps", "finish_task", "req_frame"}
         step_results: list[dict[str, Any]] = []
         summaries: list[str] = []
+        prev_action = ""
 
         for idx, raw_step in enumerate(raw_steps, 1):
             if not isinstance(raw_step, dict):
@@ -1586,7 +1890,20 @@ class DesktopActionExecutor:
                     "error": f"Step {idx}: '{step_action}' cannot be nested inside run_steps.",
                 }
             step_args = {k: v for k, v in raw_step.items() if k not in ("action", "name", "tool")}
+            if prev_action == "press_key" and step_action == "press_key":
+                aborted = self._wait_with_abort(RUN_STEPS_KEY_GAP_MS)
+                if aborted is not None:
+                    return {
+                        "status": aborted.get("status", "aborted"),
+                        "action": "run_steps",
+                        "completed_steps": idx - 1,
+                        "failed_step": idx,
+                        "step_results": step_results,
+                        "error": aborted.get("reason") or "Aborted between key presses",
+                        "summary": " -> ".join(summaries) if summaries else f"Stopped at step {idx}",
+                    }
             res = self.execute(step_action, step_args)
+            prev_action = step_action
             step_results.append({"step": idx, "action": step_action, **res})
             if res.get("summary"):
                 summaries.append(str(res["summary"]))

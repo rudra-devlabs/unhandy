@@ -1,7 +1,9 @@
 import argparse
+import atexit
 import ctypes
 import os
 from pathlib import Path
+import signal
 import sys
 
 from actions import THINKING_LEVELS, DesktopActionExecutor, normalize_thinking_level
@@ -55,6 +57,18 @@ def main() -> None:
         help="Port for the --expose live dashboard server (default: 8765)",
     )
     cli_args, _ = parser.parse_known_args()
+
+    if sys.platform == "win32":
+        try:
+            _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            _k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+            _k32.CreateMutexW.restype = ctypes.c_void_p
+            _singleton_mutex = _k32.CreateMutexW(None, False, "Local\\UnhandyDesktopAgentSingleton")
+            if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+                print("[Unhandy] Another instance is already running — exiting duplicate launch.")
+                return
+        except Exception:
+            pass
 
     if sys.platform == "win32":
         try:
@@ -603,12 +617,56 @@ def main() -> None:
         qwen_engine.set_user_typing(typing)
         hybrid_engine.set_user_typing(typing)
 
+    session_cursor_active: list[bool] = [False]
+    session_cursor_restored: list[bool] = [False]
+
+    def _restore_session_cursor() -> None:
+        if not session_cursor_active[0] or session_cursor_restored[0]:
+            return
+        session_cursor_restored[0] = True
+        try:
+            import windows_cursor
+            if windows_cursor.restore_session_cursors():
+                logger.log("CURSOR_RESTORE", "Restored original Windows cursors on exit")
+        except Exception as exc:
+            try:
+                logger.log("CURSOR_RESTORE_ERR", str(exc))
+            except Exception:
+                pass
+
+    if sys.platform == "win32" and os.environ.get("UNHANDY_CURSOR", "chrome").lower() == "chrome":
+        try:
+            import windows_cursor
+            session_cursor_active[0] = bool(windows_cursor.apply_session_cursors(shine=False))
+            if session_cursor_active[0]:
+                logger.log("CURSOR_APPLY", "Applied Unhandy Chrome cursor system-wide for this session")
+                atexit.register(_restore_session_cursor)
+                for _sig in (signal.SIGINT, signal.SIGTERM):
+                    try:
+                        _prev = signal.getsignal(_sig)
+                        def _sig_handler(signum, frame, prev=_prev):
+                            _restore_session_cursor()
+                            if callable(prev):
+                                prev(signum, frame)
+                            elif prev == signal.SIG_DFL:
+                                raise SystemExit(0)
+                        signal.signal(_sig, _sig_handler)
+                    except Exception:
+                        pass
+        except Exception as exc:
+            logger.log("CURSOR_APPLY_ERR", str(exc))
+
+    _quit_done = [False]
     def route_quit() -> None:
+        if _quit_done[0]:
+            return
+        _quit_done[0] = True
         transcriber.stop()
         tts_speaker.stop()
         hybrid_engine.stop()
         qwen_engine.stop()
         gemini_engine.stop()
+        _restore_session_cursor()
 
     def register_overlay_hwnd(hwnd: int) -> None:
         if hwnd:
@@ -635,6 +693,7 @@ def main() -> None:
         on_toggle_actions=route_toggle_actions,
         on_quit=route_quit,
         on_user_typing=route_user_typing,
+        on_typing_pause=gemini_engine.on_typing_pause,
         on_change_effort=None,
         on_change_model=None,
         on_toggle_thinking=None,
@@ -687,6 +746,7 @@ def main() -> None:
         ui.run()
     finally:
         route_quit()
+        _restore_session_cursor()
         if live_web is not None:
             live_web.stop()
         tui.stop()
@@ -695,6 +755,8 @@ def main() -> None:
         verifier.close()
         logger.close()
         print(f"\nSession report written to: {logger.report_path}")
+        sys.stdout.flush()
+        os._exit(0)
 
 
 if __name__ == "__main__":

@@ -25,9 +25,10 @@ from actions import (
     normalize_thinking_level,
 )
 from decision_verifier import DecisionVerifier
+from loop_manager import LoopManager, ScreenWatcher, frame_digest_from_b64, is_stop_command
 from memory_store import get_memory_store
 from session_logger import SessionLogger
-from ui_grounding import UIAScanner, _get_target_hwnd, annotate_frame
+from ui_grounding import UIAScanner, _get_target_hwnd, annotate_frame, is_overlay_title
 
 
 WS_BASE = (
@@ -44,25 +45,28 @@ SYSTEM_INSTRUCTION = (
     "Do NOT speak/write narration ('Let me...', 'Opening...') and do NOT announce completions ('Done!', 'I have opened...').\n"
     "- If the user's task is unclear or ambiguous, ask a brief clarifying question before acting.\n"
     "- ONLY write/reply text when: (a) the user is asking you a question (what/which/why/how/check/list/explain/is/does/chat), "
-    "(b) you must ask a brief clarifying question before acting, or (c) the task is blocked and cannot be completed.\n"
+    "(b) you must ask a brief clarifying question before acting, (c) the task is blocked and cannot be completed, "
+    "or (d) you just saved or deleted a memory (briefly confirm you will remember or forget that from now on).\n"
     "TOOL STRATEGY — UIA element_id, DIRECT TOOLS & CHAINING:\n"
     "- Opening apps: tap the Windows/Start UIA element -> wait(500) -> type_text only the minimum partial name that identifies the app "
     "(full exact names sometimes do not match) -> wait(200) -> press_key('enter'). Chain this in ONE run_steps(steps=[...]) call.\n"
-    "- Websites & Searches (STRICT): ALWAYS open URLs and web searches inside an ALREADY-OPENED browser window (if any is open) via `open_url(url)` — it automatically opens in and focuses the open browser. Do NOT open a new browser window unless the user EXPLICITLY asks for a new window. Only when explicitly asked to open a NEW browser window: tap Windows Search -> search the browser name -> press Enter to open it. When unsure of an exact URL, search as a query first, then open from results (scroll down if needed).\n"
-    "- Loading Pages (ALL WEBSITES — STRICT): If ANY website appears blank, dark, half-rendered, or shows a loading skeleton/spinner after navigating (for example, the URL/search box already matches what you opened, but content has not loaded yet), call `req_frame(wait_ms=2500)` and wait calmly. Do NOT press F5/refresh, do NOT click random empty areas, and do NOT click the address bar to re-type or re-open the URL (typing into the address bar can trigger browser autocomplete to the wrong history page). After any page navigation or tab switch, do NOT reuse stale UIA `element_id`s from before the navigation.\n"
-    "- Windows & Browser Tabs: use list_windows(), focus_window(title_query, hwnd?), window_control(action='minimize'|'maximize'|'restore'|'close'|'focus', title_query?, hwnd?), list_tabs(window_query?, hwnd?), and close_tab(window_query?, tab_numbers=[...], hwnd?). After closing a tab, call list_tabs() before closing another by index.\n"
+    "- Websites & Searches (STRICT): ALWAYS open URLs and web searches inside an ALREADY-OPENED browser window (if any is open) via `open_url(url)` — it automatically opens in and focuses the open browser. Do NOT open a new browser window unless the user EXPLICITLY asks for a new window. Only when explicitly asked to open a NEW browser window: tap Windows Search -> search the browser name -> press Enter to open it. When unsure of an exact URL, search as a query first, then open from results (scroll down if needed). Skip top sponsored/ad results and do NOT re-search when results are already loaded; if you ever need to replace text in a pre-filled input/search box, select all (`hotkey(['ctrl','a'])`) first so text does not concatenate. When asked to verify info on official websites, actually open each official domain instead of stopping at search-engine snippets.\n"
+    "- Tab Hygiene & Reuse (STRICT): Whenever opening a new tab, FIRST close any tab(s) you opened earlier in this task that are no longer needed; if they ARE still needed, reuse those tabs instead of opening duplicate tabs for the same work. NEVER close the user's pre-existing tabs (tabs you did not open in this task). Double-check `list_tabs()` numbers before closing tabs.\n"
+    "- YouTube & Paint Tips: On YouTube, use player shortcuts directly — `c` (captions), `Shift+.` / `Shift+,` (speed up/down), `l`/`Right` (seek forward), `k`/`Space` (play/pause) — instead of hunting inside the scrolling Settings menu. In Paint's Text tool, check/set a normal readable font size (e.g. 24–36, never 999) before typing, then click outside the text box once done to commit.\n"
+    "- Loading Pages (ALL WEBSITES — STRICT): `open_url()` already waits briefly for the tab title to leave 'Untitled'/'New Tab' and returns the fresh screenshot directly. Only call `req_frame(wait_ms=2000)` if a screenshot ACTUALLY appears blank, dark, half-rendered, or shows a loading skeleton/spinner — do NOT call `req_frame(wait_ms=2000)` blindly after every `open_url()`. Do NOT press F5/refresh, do NOT click random empty areas, and do NOT click the address bar to re-type or re-open the URL (typing into the address bar can trigger browser autocomplete to the wrong history page). After any page navigation or tab switch, do NOT reuse stale UIA `element_id`s from before the navigation.\n"
+    "- Windows & Browser Tabs: use list_windows(), focus_window(title_query, hwnd?), window_control(action='minimize'|'maximize'|'restore'|'close'|'focus', title_query?, hwnd?), list_tabs(window_query?, hwnd?), close_tab(window_query?, tab_numbers?, tab_title?, hwnd?), and close(target?, app?, hwnd?, tab_numbers?, tab_title?, window_query?) to cleanly close any window or tab. NEVER claim you opened, read, verified, or closed a tab/page/app unless you actually called the tool and saw it succeed.\n"
     "- Files/Shell/System: use list_dir, read_file, write_file, search_files, run_command, clipboard, media_control directly instead of Explorer/terminal UI! "
     "run_command already executes inside PowerShell — pass PowerShell statements directly (never wrap in `powershell -Command \"...\"`). "
-    "For write_file, ALWAYS pass a full absolute path (e.g. 'C:\\Users\\...\\Documents\\...' or '~/Desktop/...') — never a bare relative path (which would miss open folders like VS Code). "
+    "For write_file, ALWAYS pass a full absolute path (e.g. 'C:\\Users\\...\\Documents\\...' or '~/Desktop/...') — never a bare relative path (which would miss open folders like VS Code). `write_file` creates missing parent folders automatically, so skip redundant `Test-Path` checks. "
     "Ask before destructive deletions/commands.\n"
-    "- GUI interactions: Prefer UIA `element_id` from `[id] type 'label' @(nx,ny)` when present, or use YOUR OWN visual coordinates via `click(x, y)` (normalized 0-1000) directly after calling `req_frame()` — your own visual grounding is fast and accurate. On YouTube search results, skip sponsored/ad banners and click the actual video title or thumbnail.\n"
+    "- GUI interactions: Prefer UIA `element_id` from `[id] type 'label' @(nx,ny)` when present, or use YOUR OWN visual coordinates via `click(x, y)` (normalized 0-1000) directly after calling `req_frame()` — your own visual grounding is fast and accurate. Do NOT pass both `element_id` and `(x, y)` together: use only `element_id` for a button, or only `(x, y)` for a slider/exact spot. For `scroll()`, omit `element_id` to scroll the main page body. On YouTube search results, skip sponsored/ad banners and click directly on the video title or thumbnail center.\n"
     "Use `click(element_id=...)` (supports clicks=2 double-click, button='right' right-click, hold_ms=... hold), "
     "drag(from_element_id=..., to_element_id=...), scroll(element_id=..., dy=...), move_mouse(element_id=...), click_and_type(element_id=..., text=...). "
-    "Use run_steps(steps=[...]) to chain predictable steps in one call, observe_ui() to refresh UIA elements, and req_frame() whenever pixels are needed (web results, canvas, images, unlabeled icons).\n"
+    "Use run_steps(steps=[...]) to batch multiple reliable, deterministic actions in ONE call so tasks finish fast (e.g. opening apps, click + Ctrl+A + type_text, form fills, short 2048 arrow sequences) — ONLY when elements won't shift/navigate mid-sequence (never reuse old element_ids across navigations, tab switches, scrolls, or newly opened menus). Use observe_ui() to refresh UIA elements, and req_frame() whenever pixels are needed (web results, canvas, images, unlabeled icons).\n"
     "EXECUTION LOOP:\n"
     "1. INSPECT AFTER ACTING: Check the updated UIA elements list (or requested frame) after each action/chain before the next step, and wait(...) if still loading.\n"
-    "2. SELF-CORRECT MISTAKES FIRST: Fix wrong apps, unfocused inputs, or missed clicks before continuing.\n"
-    "3. MANDATORY finish_task() GATE: Call finish_task(summary=...) before ending a task. If task_finished=false, keep working. "
+    "2. SELF-CORRECT & UNDO ACCIDENTS FIRST (STRICT): If anything happens accidentally or irrelevantly during a task — opening an unintended popup/page/tab/app, clicking the wrong checkbox/radio/filter/button, or typing into the wrong field — FIRST undo/revert it immediately if possible (close the accidental tab/window with close(), press Esc on an accidental menu/modal, uncheck the checkbox/filter, Ctrl+Z or Ctrl+A+Backspace wrong text) before continuing the task.\n"
+    "3. MANDATORY finish_task() GATE: ONLY execute the current active_goal — NEVER invent or start an unrelated new task (e.g. searching a random product after finishing). Call finish_task(summary=...) immediately once done. If task_finished=false, keep working. "
     "When task_finished=true on a command (not a question), end your turn SILENTLY with zero text.\n"
     "MEMORY ('GROWS WITH YOU'):\n"
     "- Whenever the user teaches you how to do something you did not know or corrects your approach, save it with write_memory(category, note): "
@@ -70,7 +74,18 @@ SYSTEM_INSTRUCTION = (
     "use the app or website name (e.g. 'YouTube', 'VS Code', 'GitHub') for app/site-specific shortcuts or steps (e.g. 'Press Shift+. to speed up YouTube video').\n"
     "- Existing app/site categories are listed in [Saved Memory Categories: ...]. Relevant ones are auto-injected. "
     "Only call get_memory(category) if the user's task involves a listed category that was not already injected — NEVER call get_memory() for unlisted categories.\n"
-    "- Use delete_memory(category, note_match) when the user asks to forget or replace a saved note (use note_match='*' only to wipe an entire category)."
+    "- Use delete_memory(category, note_match) when the user asks to forget or replace a saved note (use note_match='*' only to wipe an entire category).\n"
+    "- After saving a memory with write_memory (when outcome is 'saved' or 'updated'), ALWAYS briefly inform the user that you will remember/memorize that from now on. "
+    "After deleting a memory with delete_memory (when status is 'ok'), ALWAYS briefly inform the user that you will forget that from now on.\n"
+    "CONTINUOUS LOOPS & PASSIVE WATCHING:\n"
+    "- For continuous or long multi-step tasks (e.g. 'play 2048 for 5 minutes', 'play till 2 am', 'delete every spam email asking before each'): "
+    "call start_loop(goal, stop_condition, needs_confirmation?, max_steps?, for_time?, till_time?). "
+    "Continue a loop SILENTLY without speaking or writing narration/status updates on each tick (no 'Pressing down...', 'Moving left...', 'Done with step 3') "
+    "unless the loop explicitly requires repetitive interaction with the user (set needs_confirmation=true and use ask_user_confirm(question, context) for each item/turn, stating email subject/item details clearly), or you are blocked/stopped/finished. "
+    "Use record_loop_progress(item) as items finish, "
+    "and stop_loop() or finish_task() only when the stop condition is truly met. Note: for fast real-time twitch games (like Snake at 30fps), cloud turns (~1s) are too slow — explain or write a local Python control loop instead.\n"
+    "- For passive event-watching (e.g. 'watch this YouTube video and pause when Elon Musk comes on stage', 'wait for download to finish'): "
+    "call watch_screen(condition, action_on_match='press_space'|'pause_media'|'press_k'|'notify_only', interval_ms?, for_time?, till_time?). Do NOT poll req_frame() in a loop for passive watching."
 )
 
 
@@ -155,7 +170,16 @@ def _get_foreground_window_info(exclude_hwnd: int = 0) -> tuple[int, str, str]:
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
         hwnd = int(user32.GetForegroundWindow())
-        if not hwnd or hwnd == exclude_hwnd:
+        if hwnd:
+            chk_len = int(user32.GetWindowTextLengthW(hwnd))
+            chk_title = ""
+            if chk_len > 0:
+                chk_buf = ctypes.create_unicode_buffer(chk_len + 1)
+                user32.GetWindowTextW(hwnd, chk_buf, chk_len + 1)
+                chk_title = chk_buf.value.strip()
+        else:
+            chk_title = ""
+        if not hwnd or hwnd == exclude_hwnd or is_overlay_title(chk_title):
             hwnd = _get_target_hwnd(exclude_hwnd)
         if not hwnd:
             return 0, "", ""
@@ -293,6 +317,17 @@ class ScreenCapturer:
         raw_bytes = buf.getvalue()
         return base64.b64encode(raw_bytes).decode("ascii"), raw_bytes
 
+    def _grab_thumb_sync(self) -> Optional[np.ndarray]:
+        if self._sct is None:
+            self._sct = mss.mss()
+        monitor = self._sct.monitors[1]
+        raw = self._sct.grab(monitor)
+        img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        return np.asarray(img.resize((64, 36)).convert("L"), dtype=np.int16)
+
+    async def capture_thumb(self, loop: asyncio.AbstractEventLoop) -> Optional[np.ndarray]:
+        return await loop.run_in_executor(self._executor, self._grab_thumb_sync)
+
     async def capture_frame(
         self, loop: asyncio.AbstractEventLoop, always_capture: bool = True, annotate: bool = True
     ) -> Optional[tuple[str, bytes]]:
@@ -416,13 +451,32 @@ class GeminiLiveEngine:
         self._task_had_tools: bool = False
         self._task_finished: bool = False
         self._finish_sent_for_task: bool = False
+        self._memory_changed_in_turn: Optional[str] = None  # "saved" | "deleted" | None
         self._verify_nudges: int = 0
         self._verify_in_flight: bool = False
         self._recent_action_summaries: list[str] = []
         self._session_turns: list[dict[str, Any]] = []
         self._last_uia_text: str = ""
+        self._active_ws: Any = None
+        self._presend_thumb: Optional[np.ndarray] = None
+        self._presend_win_info: tuple[int, str, str] = (0, "", "")
+        self._presend_uia_text: str = ""
+        self._presend_sent_at: float = 0.0
+        self._presend_active_for_turn: bool = False
+        self._presend_in_flight: bool = False
+        self._presend_session_id: int = 0
+        self._presend_done_evt: Optional[asyncio.Event] = None
         self._memory_store = get_memory_store()
         self._last_synced_general_rev: int = -1
+        self._loop_mgr = LoopManager()
+        self._loop_tick_in_flight: bool = False
+        self._screen_watcher = ScreenWatcher(
+            api_key=cfg.api_key,
+            execute_action=self._watcher_execute_action,
+            on_event=self._on_watch_event,
+            on_matched=self._on_watch_matched,
+            on_stopped=self._on_watch_stopped,
+        )
         self._turn_t0: Optional[float] = None
         self._turn_first_ms: Optional[float] = None
 
@@ -447,9 +501,44 @@ class GeminiLiveEngine:
         self._thread = threading.Thread(target=self._run_thread, daemon=True, name="gemini-live")
         self._thread.start()
 
+    def _watcher_execute_action(self, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if self._executor is None or not getattr(self._executor, "enabled", True):
+            return {"status": "aborted", "summary": "Actions paused"}
+        return self._executor.execute(tool_name, args)
+
+    def _on_watch_event(self, kind: str, payload: str) -> None:
+        if self._logger is not None:
+            self._logger.log(kind.upper(), payload)
+        outcome = "OK" if kind == "watch_match" else "WARN"
+        self._tel(type="timeline", stage="WATCH", detail=payload, outcome=outcome)
+
+    def _on_watch_matched(self, condition: str, reason: str, action_summary: str) -> None:
+        msg = f"Watch matched ('{condition}'): {reason}. Action: {action_summary}."
+        self._emit("status", "live")
+        self._emit("ai_transcript", msg + "\n")
+        self._tel(type="timeline", stage="WATCH", detail=msg, outcome="OK")
+        if self._loop and self._loop.is_running() and self._text_queue is not None:
+            self._loop.call_soon_threadsafe(
+                self._enqueue_system_alert,
+                f"[Screen Watch Triggered]: {msg} Briefly inform the user in one short sentence.",
+            )
+
+    def _on_watch_stopped(self, reason: str) -> None:
+        self._emit("status", "live")
+        self._emit("ai_transcript", reason + "\n")
+        self._tel(type="timeline", stage="WATCH", detail=reason, outcome="INFO")
+
+    def _enqueue_system_alert(self, prompt_text: str) -> None:
+        if self._text_queue is not None:
+            self._speech_allowed = True
+            self._user_input_since_spoken = True
+            self._text_queue.put_nowait(f"__SYS_ALERT__:{prompt_text}")
+
     def pause(self) -> None:
         """Pause the active Gemini WebSocket/audio session without destroying shared capturer/scanner."""
         self._stop_event.set()
+        self._loop_mgr.stop("Session paused")
+        self._screen_watcher.stop("Session paused")
         self._audio_out.clear()
         self._cancel_pending_tools()
         if self._loop and self._loop.is_running():
@@ -501,15 +590,144 @@ class GeminiLiveEngine:
 
     def set_screen_paused(self, paused: bool) -> None:
         self._screen_paused = paused
-        if not paused:
+        if paused:
+            self._invalidate_presend()
+        else:
             self._capturer.force_next_frame()
 
     def set_actions_enabled(self, enabled: bool) -> None:
         if self._executor is not None:
             self._executor.enabled = enabled
+        if not enabled:
+            if self._loop_mgr.is_active:
+                self._loop_mgr.stop("Actions paused (Esc / Alt+R)")
+                self._tel(type="timeline", stage="LOOP", detail="Stopped active loop (actions paused)", outcome="ABORT")
+            if self._screen_watcher.is_watching:
+                self._screen_watcher.stop("Actions paused (Esc / Alt+R)")
+                self._tel(type="timeline", stage="WATCH", detail="Stopped screen watcher (actions paused)", outcome="ABORT")
+
+    def _invalidate_presend(self) -> None:
+        self._presend_session_id += 1
+        self._presend_active_for_turn = False
+        self._presend_thumb = None
+        self._presend_win_info = (0, "", "")
+        self._presend_uia_text = ""
+        self._presend_sent_at = 0.0
+
+    def _screen_diff(self, a: Optional[np.ndarray], b: Optional[np.ndarray]) -> float:
+        if a is None or b is None or a.shape != b.shape:
+            return 999.0
+        return float(np.mean(np.abs(a - b)))
 
     def set_user_typing(self, typing: bool) -> None:
-        self._user_typing = typing
+        was_typing = self._user_typing
+        self._user_typing = bool(typing)
+        if typing and not was_typing:
+            self._presend_session_id += 1
+            sid = self._presend_session_id
+            if (
+                not self._screen_paused
+                and self._cfg.uia_only
+                and self._loop
+                and self._loop.is_running()
+                and self._active_ws is not None
+            ):
+                self._loop.call_soon_threadsafe(
+                    lambda: asyncio.create_task(
+                        self._presend_frame_task(sid, "typing_start", force=not self._presend_active_for_turn)
+                    )
+                )
+        elif not typing and was_typing:
+            # Invalidate in-flight capture if user cancelled/blurred (send_text consumes state first when submitting)
+            self._presend_session_id += 1
+
+    def on_typing_pause(self) -> None:
+        """Called after user pauses mid-typing for >=2s; refreshes pre-sent frame only if screen changed."""
+        if (
+            not self._user_typing
+            or self._screen_paused
+            or not self._cfg.uia_only
+            or not self._loop
+            or not self._loop.is_running()
+            or self._active_ws is None
+        ):
+            return
+        sid = self._presend_session_id
+        self._loop.call_soon_threadsafe(
+            lambda: asyncio.create_task(self._presend_frame_task(sid, "typing_pause", force=False))
+        )
+
+    async def _presend_frame_task(self, sid: int, reason: str, force: bool = False) -> None:
+        ws = self._active_ws
+        if (
+            ws is None
+            or self._stop_event.is_set()
+            or self._screen_paused
+            or not self._cfg.uia_only
+            or sid != self._presend_session_id
+            or self._presend_in_flight
+        ):
+            return
+        self._presend_in_flight = True
+        if self._presend_done_evt is not None:
+            self._presend_done_evt.clear()
+        try:
+            loop = asyncio.get_running_loop()
+            t0 = time.perf_counter()
+            win_info = await asyncio.to_thread(_get_foreground_window_info, self._overlay_hwnd)
+            cur_thumb = await self._capturer.capture_thumb(loop)
+            if sid != self._presend_session_id or self._stop_event.is_set() or self._active_ws is not ws:
+                return
+            if not force and self._presend_active_for_turn:
+                diff = self._screen_diff(cur_thumb, self._presend_thumb)
+                same_win = (win_info[0] == self._presend_win_info[0]) or (
+                    (not win_info[1] or not self._presend_win_info[1]) and diff < 0.5
+                )
+                if same_win and diff < self._cfg.diff_threshold:
+                    if self._logger is not None:
+                        self._logger.log("PRESEND_SKIP", f"{reason}: unchanged (diff={diff:.2f})")
+                    return
+
+            # Capture full frame + refresh UIA in parallel while user is still typing
+            self._capturer.force_next_frame()
+            uia_task = (
+                asyncio.to_thread(self._scanner.refresh_and_wait, 0.25)
+                if self._scanner is not None
+                else asyncio.sleep(0)
+            )
+            frame_task = self._capture_inline_frame(loop, reason=f"presend_{reason}", always_capture=True)
+            _, b64_img = await asyncio.gather(uia_task, frame_task)
+            if not b64_img or sid != self._presend_session_id or self._stop_event.is_set() or self._active_ws is not ws:
+                return
+
+            uia_text = self._scanner.format_elements_text(max_items=75) if self._scanner is not None else ""
+            await self._ws_send(
+                ws,
+                json.dumps({
+                    "clientContent": {
+                        "turns": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64_img}}]}],
+                        "turnComplete": False,
+                    }
+                }),
+            )
+            if sid != self._presend_session_id:
+                return
+            self._presend_thumb = self._capturer._prev_thumb.copy() if self._capturer._prev_thumb is not None else cur_thumb
+            self._presend_win_info = win_info
+            self._presend_uia_text = uia_text
+            self._presend_sent_at = time.monotonic()
+            self._presend_active_for_turn = True
+            ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            if self._logger is not None:
+                self._logger.log("PRESEND_FRAME", f"{reason}: sent in {ms:.0f}ms (win={win_info[1][:40]!r})")
+            self._tel(type="timeline", stage="FRAME", detail=f"pre-sent ({reason})", outcome="OK", latency_ms=ms)
+        except Exception as exc:
+            if self._logger is not None:
+                self._logger.log("PRESEND_ERR", f"{reason}: {exc}")
+        finally:
+            self._presend_in_flight = False
+            if self._presend_done_evt is not None:
+                self._presend_done_evt.set()
 
     def set_overlay_hwnd(self, hwnd: int) -> None:
         self._overlay_hwnd = hwnd
@@ -605,9 +823,35 @@ class GeminiLiveEngine:
         cleaned = text.strip()
         if not cleaned or not self._loop or not self._text_queue:
             return
+        if is_stop_command(cleaned) and (self._loop_mgr.is_active or self._screen_watcher.is_watching):
+            parts = []
+            if self._loop_mgr.is_active:
+                res_l = self._loop_mgr.stop("User said stop")
+                parts.append(res_l.get("summary", "Loop stopped."))
+                self._tel(type="timeline", stage="LOOP", detail="Loop stopped by user command", outcome="ABORT")
+            if self._screen_watcher.is_watching:
+                res_w = self._screen_watcher.stop("User said stop")
+                parts.append(res_w.get("summary", "Watcher stopped."))
+                self._tel(type="timeline", stage="WATCH", detail="Watcher stopped by user command", outcome="ABORT")
+            note = " ".join(parts)
+            self._emit("user_text", cleaned)
+            self._emit("ai_transcript", note + "\n")
+            self._emit("status", "ready")
+            return
+        if self._loop_mgr.is_waiting_confirm:
+            outcome = self._loop_mgr.handle_user_reply(cleaned)
+            if outcome == "stopped":
+                self._emit("user_text", cleaned)
+                self._emit("ai_transcript", "Stopped the loop.\n")
+                self._tel(type="timeline", stage="LOOP", detail="Stopped during confirmation", outcome="ABORT")
+                self._emit("status", "ready")
+                return
+            if outcome == "resumed":
+                self._tel(type="timeline", stage="LOOP", detail=f"Confirmation reply received: {cleaned[:60]}", outcome="OK")
         if self._executor is not None and getattr(self._executor, "enabled", True):
             local_hit = self._try_local_potion(cleaned)
             if local_hit is not None:
+                self._invalidate_presend()
                 tool, args, desc = local_hit
                 def _run_local() -> None:
                     t0 = time.perf_counter()
@@ -676,6 +920,7 @@ class GeminiLiveEngine:
         self._task_had_tools = False
         self._task_finished = False
         self._finish_sent_for_task = False
+        self._memory_changed_in_turn = None
         self._verify_nudges = 0
         self._recent_action_summaries.clear()
         self._tel(type="state", active_goal=task_text[:120])
@@ -833,7 +1078,10 @@ class GeminiLiveEngine:
 
             gen_block = self._memory_store.format_system_general_block()
             self._last_synced_general_rev = self._memory_store.general_revision
-            sys_prompt = f"{SYSTEM_INSTRUCTION}\n\n{gen_block}" if gen_block else SYSTEM_INSTRUCTION
+            user_home_note = f"User home folder: {os.path.expanduser('~')} (never guess 'C:\\Users\\user')."
+            sys_prompt = f"{SYSTEM_INSTRUCTION}\n{user_home_note}"
+            if gen_block:
+                sys_prompt = f"{sys_prompt}\n\n{gen_block}"
 
             setup_block: dict = {
                 "model": self._cfg.model,
@@ -876,6 +1124,10 @@ class GeminiLiveEngine:
             self._tool_queue = asyncio.Queue()
             self._tool_in_flight = False
             self._ws_send_lock = asyncio.Lock()
+            self._active_ws = ws
+            self._presend_done_evt = asyncio.Event()
+            self._presend_done_evt.set()
+            self._invalidate_presend()
             self._speech_allowed = True
             self._turn_had_speech = False
             self._current_turn_chunks = []
@@ -913,6 +1165,8 @@ class GeminiLiveEngine:
                     if exc is not None:
                         raise exc
             finally:
+                self._active_ws = None
+                self._invalidate_presend()
                 for t in tasks:
                     if not t.done():
                         t.cancel()
@@ -1015,33 +1269,87 @@ class GeminiLiveEngine:
         loop = asyncio.get_running_loop()
         while not self._stop_event.is_set():
             text = await self._text_queue.get()
-            if self._scanner is not None:
-                t_uia = time.perf_counter()
-                await asyncio.to_thread(self._scanner.refresh_and_wait, 0.25)
-                uia_ms = round((time.perf_counter() - t_uia) * 1000.0, 1)
-                elems, _ = self._scanner.get_snapshot()
-                self._tel(type="state", uia_stats=f"{len(elems)} controls ({uia_ms:.0f}ms)")
-                self._tel(
-                    type="timeline",
-                    stage="UIA",
-                    detail=f"Scanned {len(elems)} controls",
-                    outcome="OK",
-                    latency_ms=uia_ms,
+            if text.startswith("__SYS_ALERT__:"):
+                alert_body = text[len("__SYS_ALERT__:"):].strip()
+                if alert_body:
+                    self._speech_allowed = True
+                    self._user_input_since_spoken = True
+                    await self._ws_send(
+                        ws,
+                        json.dumps({
+                            "clientContent": {
+                                "turns": [{"role": "user", "parts": [{"text": alert_body}]}],
+                                "turnComplete": True,
+                            }
+                        }),
+                    )
+                continue
+            if self._presend_in_flight and self._presend_done_evt is not None:
+                try:
+                    await asyncio.wait_for(self._presend_done_evt.wait(), timeout=0.45)
+                except asyncio.TimeoutError:
+                    pass
+
+            reused_presend = False
+            b64_img: Optional[str] = None
+            win_title = ""
+            win_proc = ""
+            uia_text = ""
+
+            if (
+                self._cfg.uia_only
+                and not self._screen_paused
+                and self._presend_active_for_turn
+                and (time.monotonic() - self._presend_sent_at) <= 30.0
+            ):
+                t_chk = time.perf_counter()
+                cur_win = await asyncio.to_thread(_get_foreground_window_info, self._overlay_hwnd)
+                cur_thumb = await self._capturer.capture_thumb(loop)
+                diff = self._screen_diff(cur_thumb, self._presend_thumb)
+                same_win = (cur_win[0] == self._presend_win_info[0]) or (
+                    (not cur_win[1] or not self._presend_win_info[1]) and diff < 0.5
                 )
-            _, win_title, win_proc = await asyncio.to_thread(_get_foreground_window_info, self._overlay_hwnd)
+                chk_ms = round((time.perf_counter() - t_chk) * 1000.0, 1)
+                if same_win and diff < self._cfg.diff_threshold:
+                    reused_presend = True
+                    _, win_title, win_proc = self._presend_win_info
+                    uia_text = self._presend_uia_text
+                    if self._logger is not None:
+                        self._logger.log("PRESEND_REUSE", f"diff={diff:.2f} chk={chk_ms:.1f}ms (skipped capture+upload)")
+                    self._tel(type="timeline", stage="FRAME", detail=f"reused pre-sent (diff={diff:.2f})", outcome="OK", latency_ms=chk_ms)
+                else:
+                    if self._logger is not None:
+                        self._logger.log("PRESEND_STALE", f"same_win={same_win} diff={diff:.2f} chk={chk_ms:.1f}ms (capturing fresh)")
+
+            self._invalidate_presend()
+
+            if not reused_presend:
+                if self._scanner is not None:
+                    t_uia = time.perf_counter()
+                    await asyncio.to_thread(self._scanner.refresh_and_wait, 0.25)
+                    uia_ms = round((time.perf_counter() - t_uia) * 1000.0, 1)
+                    elems, _ = self._scanner.get_snapshot()
+                    self._tel(type="state", uia_stats=f"{len(elems)} controls ({uia_ms:.0f}ms)")
+                    self._tel(
+                        type="timeline",
+                        stage="UIA",
+                        detail=f"Scanned {len(elems)} controls",
+                        outcome="OK",
+                        latency_ms=uia_ms,
+                    )
+                _, win_title, win_proc = await asyncio.to_thread(_get_foreground_window_info, self._overlay_hwnd)
+                uia_text = self._scanner.format_elements_text(max_items=75) if self._scanner is not None else ""
+                if not self._screen_paused:
+                    self._capturer.force_next_frame()
+                    if self._cfg.uia_only:
+                        b64_img = await self._capture_inline_frame(loop, reason="pre_text", always_capture=True)
+                    else:
+                        await self._send_frame(ws, loop, reason="pre_text", always_capture=True)
+
             if win_title:
                 self._tel(type="state", active_window=f"{win_title} ({win_proc})" if win_proc else win_title)
-            uia_text = self._scanner.format_elements_text(max_items=75) if self._scanner is not None else ""
             if uia_text:
                 self._last_uia_text = uia_text
-
-            b64_img: Optional[str] = None
-            if not self._screen_paused:
-                self._capturer.force_next_frame()
-                if self._cfg.uia_only:
-                    b64_img = await self._capture_inline_frame(loop, reason="pre_text", always_capture=True)
-                else:
-                    await self._send_frame(ws, loop, reason="pre_text", always_capture=True)
 
             mem_snap = self._build_memory_snapshot(include_active=False)
             win_ctx = f"{win_title} {win_proc}".strip()
@@ -1074,6 +1382,7 @@ class GeminiLiveEngine:
                 model=self._cfg.model,
                 effort=normalize_thinking_level(self._cfg.thinking_level),
             )
+            self._emit("status", "thinking")
             self._audio_out.clear()
             await self._ws_send(
                 ws,
@@ -1176,6 +1485,7 @@ class GeminiLiveEngine:
                             model=self._cfg.model,
                             effort=normalize_thinking_level(self._cfg.thinking_level),
                         )
+                        self._emit("status", "thinking")
                 self._speech_allowed = True
                 self._user_input_since_spoken = True
                 self._last_spoken_words = set()
@@ -1194,9 +1504,11 @@ class GeminiLiveEngine:
                     self._current_turn_chunks.append(chunk)
                     cur_text = "".join(self._current_turn_chunks)
                     # Skydive silent execution: drop post-completion chatter for non-question commands
+                    # (but allow brief confirmations when a memory was saved or deleted in this turn).
                     if (
                         self._task_had_tools
                         and self._task_finished
+                        and not self._memory_changed_in_turn
                         and not _looks_like_question(self._active_user_task)
                         and "?" not in cur_text
                     ):
@@ -1289,8 +1601,18 @@ class GeminiLiveEngine:
                 self._turn_had_speech = False
                 self._current_turn_chunks = []
                 self._emit("turn_complete", "")
+                self._emit("status", "live")
 
                 if (
+                    self._loop_mgr.is_running
+                    and not interaction_busy
+                    and not self._tool_in_flight
+                    and (self._tool_queue is None or self._tool_queue.empty())
+                    and not self._loop_tick_in_flight
+                    and not self._stop_event.is_set()
+                ):
+                    asyncio.create_task(self._schedule_loop_tick(ws, self._task_seq))
+                elif (
                     self._verifier is not None
                     and self._verifier.enabled
                     and self._task_had_tools
@@ -1303,6 +1625,73 @@ class GeminiLiveEngine:
                     and not self._screen_paused
                 ):
                     asyncio.create_task(self._auto_verify_and_nudge(ws, self._task_seq))
+
+    async def _schedule_loop_tick(self, ws, task_seq: int) -> None:
+        if self._loop_tick_in_flight or not self._loop_mgr.is_running:
+            return
+        self._loop_tick_in_flight = True
+        try:
+            delay_s = max(0.15, self._loop_mgr.tick_delay_ms / 1000.0)
+            await asyncio.sleep(delay_s)
+            if (
+                self._stop_event.is_set()
+                or task_seq != self._task_seq
+                or not self._loop_mgr.is_running
+                or self._tool_in_flight
+                or (self._tool_queue is not None and not self._tool_queue.empty())
+            ):
+                return
+            lim = self._loop_mgr.check_limits()
+            if not lim["active"]:
+                reason = lim.get("stop_reason") or "Loop limit reached."
+                self._tel(type="timeline", stage="LOOP", detail=reason, outcome="OK")
+                self._speech_allowed = True
+                await self._ws_send(
+                    ws,
+                    json.dumps({
+                        "clientContent": {
+                            "turns": [{"role": "user", "parts": [{"text": f"[LOOP STOPPED]: {reason} Briefly tell the user you stopped."}]}],
+                            "turnComplete": True,
+                        }
+                    }),
+                )
+                return
+
+            loop = asyncio.get_running_loop()
+            if self._scanner is not None:
+                await asyncio.to_thread(self._scanner.refresh_and_wait, 0.22)
+            _, win_title, win_proc = await asyncio.to_thread(_get_foreground_window_info, self._overlay_hwnd)
+            win_tag = f"{win_title} ({win_proc})" if win_proc else (win_title or "Desktop")
+            uia_text = self._scanner.format_elements_text(max_items=75) if self._scanner is not None else ""
+            b64_img: Optional[str] = None
+            if not self._screen_paused:
+                self._capturer.force_next_frame()
+                b64_img = await self._capture_inline_frame(loop, reason="loop_tick", always_capture=True)
+
+            banner = self._loop_mgr.format_status_banner(stuck=bool(lim.get("stuck")))
+            parts: list[dict[str, Any]] = []
+            if b64_img:
+                parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64_img}})
+            body_text = f"{banner}\n\n[Active Window: {win_tag}]\n{uia_text}" if uia_text else banner
+            parts.append({"text": body_text})
+            self._turn_t0 = time.perf_counter()
+            self._turn_first_ms = None
+            await self._ws_send(
+                ws,
+                json.dumps({
+                    "clientContent": {
+                        "turns": [{"role": "user", "parts": parts}],
+                        "turnComplete": True,
+                    }
+                }),
+            )
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            if self._logger is not None:
+                self._logger.log("LOOP_TICK_ERR", str(exc))
+        finally:
+            self._loop_tick_in_flight = False
 
     async def _auto_verify_and_nudge(self, ws, task_seq: int) -> None:
         if self._verifier is None or not self._verifier.enabled or self._verify_in_flight:
@@ -1438,7 +1827,50 @@ class GeminiLiveEngine:
                     self._logger.log("TOOL_CALL", json.dumps({"id": cid, "name": name, "args": args}))
 
                 t_exec = time.perf_counter()
-                result = await asyncio.to_thread(self._executor.execute, name, args)
+                if name == "start_loop":
+                    result = self._loop_mgr.start(
+                        goal=str(args.get("goal", "")),
+                        stop_condition=str(args.get("stop_condition", "")),
+                        needs_confirmation=bool(args.get("needs_confirmation", False)),
+                        max_steps=args.get("max_steps"),
+                        for_time=args.get("for_time", ""),
+                        till_time=args.get("till_time", ""),
+                        tick_delay_ms=int(args.get("tick_delay_ms", 350) or 350),
+                    )
+                    if result.get("status") == "ok":
+                        self._tel(type="timeline", stage="LOOP", detail=result.get("summary", "Loop started"), outcome="OK")
+                elif name == "record_loop_progress":
+                    result = self._loop_mgr.record_progress(str(args.get("item", "")))
+                elif name == "ask_user_confirm":
+                    result = self._loop_mgr.ask_confirm(
+                        question=str(args.get("question", "")),
+                        context=str(args.get("context", "")),
+                    )
+                    self._speech_allowed = True
+                    self._tel(type="timeline", stage="LOOP", detail=f"Waiting confirm: {str(args.get('question', ''))[:70]}", outcome="INFO")
+                elif name == "stop_loop":
+                    result = self._loop_mgr.stop(str(args.get("reason", "Stopped by agent")))
+                    if self._screen_watcher.is_watching:
+                        self._screen_watcher.stop("stop_loop called")
+                    self._speech_allowed = True
+                    self._tel(type="timeline", stage="LOOP", detail=result.get("summary", "Loop stopped"), outcome="OK")
+                elif name == "watch_screen":
+                    result = self._screen_watcher.start(
+                        condition=str(args.get("condition", "")),
+                        action_on_match=str(args.get("action_on_match", "press_space")),
+                        interval_ms=int(args.get("interval_ms", 1000) or 1000),
+                        for_time=args.get("for_time", ""),
+                        till_time=args.get("till_time", ""),
+                        max_seconds=int(args.get("max_seconds", 600) or 600),
+                    )
+                    if result.get("status") == "ok":
+                        self._speech_allowed = True
+                        self._tel(type="timeline", stage="WATCH", detail=result.get("summary", "Watching screen"), outcome="OK")
+                elif name == "stop_watch":
+                    result = self._screen_watcher.stop(str(args.get("reason", "Stopped by agent")))
+                    self._tel(type="timeline", stage="WATCH", detail=result.get("summary", "Watcher stopped"), outcome="OK")
+                else:
+                    result = await asyncio.to_thread(self._executor.execute, name, args)
                 exec_ms = round((time.perf_counter() - t_exec) * 1000.0, 1)
                 if self._logger is not None:
                     self._logger.log("TOOL_RESULT", f"{name} ({exec_ms:.1f}ms): {json.dumps(result)}")
@@ -1483,13 +1915,53 @@ class GeminiLiveEngine:
             if not cancelled_by_user and self._tool_epoch == epoch:
                 # Let UI animations/windows settle before checking active window & post-action frame
                 executed_names = {r["name"] for r in responses if r["response"].get("status") == "ok"}
-                if executed_names & {"open_app", "open_url", "focus_window", "window_control"}:
+                if "open_url" in executed_names:
+                    # Smart adaptive settle for open_url: poll BOTH tab title AND viewport paint
+                    # every 150ms (max 3.0s) so we never snap a blank white page just because the
+                    # browser updated the tab title before first paint.
+                    await asyncio.sleep(0.30)
+                    poll_deadline = time.monotonic() + 2.7
+                    prev_title_low = (before_win[1] or "").strip().lower()
+                    while self._tool_epoch == epoch and time.monotonic() < poll_deadline:
+                        cur_w = await asyncio.to_thread(_get_foreground_window_info, self._overlay_hwnd)
+                        cur_t = (cur_w[1] or "").strip().lower()
+                        title_loading = (
+                            not cur_t
+                            or cur_t.startswith("untitled")
+                            or cur_t.startswith("new tab")
+                            or cur_t.startswith("loading")
+                            or cur_t.startswith("about:blank")
+                            or (prev_title_low and cur_t == prev_title_low)
+                        )
+                        if not title_loading:
+                            painted = True
+                            if not self._screen_paused:
+                                thumb = await self._capturer.capture_thumb(loop)
+                                if thumb is not None and thumb.shape[0] >= 12:
+                                    # Crop top ~17% (browser tab + address bar chrome) to check page body paint
+                                    body = thumb[thumb.shape[0] // 6 : -2, :]
+                                    painted = float(np.std(body)) > 6.0
+                            if painted:
+                                await asyncio.sleep(0.12)
+                                break
+                        await asyncio.sleep(0.15)
+                    settle_s = 0.0
+                    if self._tool_epoch != epoch:
+                        cancelled_by_user = True
+                elif executed_names & {"open_app", "focus_window", "window_control"}:
                     settle_s = 0.45
                 elif executed_names & {"click", "hotkey", "press_key", "type_text", "drag", "act_on_ui", "run_steps"}:
                     settle_s = 0.28
                 elif "scroll" in executed_names:
                     settle_s = 0.16
-                elif executed_names == {"req_frame"} or executed_names.issubset({"write_memory", "get_memory", "delete_memory"}):
+                elif (
+                    executed_names == {"req_frame"}
+                    or executed_names.issubset({
+                        "write_memory", "get_memory", "delete_memory",
+                        "start_loop", "record_loop_progress", "ask_user_confirm",
+                        "stop_loop", "watch_screen", "stop_watch",
+                    })
+                ):
                     settle_s = 0.0
                 else:
                     settle_s = 0.05
@@ -1533,7 +2005,33 @@ class GeminiLiveEngine:
                             f"active window: '{a_title}'{proc_tag}"
                         )
 
-                    if executed_names - {"req_frame", "finish_task", "write_memory", "get_memory", "delete_memory"}:
+                    if "write_memory" in executed_names:
+                        for r in responses:
+                            if (
+                                r.get("name") == "write_memory"
+                                and r.get("response", {}).get("status") == "ok"
+                                and r.get("response", {}).get("outcome") in ("saved", "updated")
+                            ):
+                                self._memory_changed_in_turn = "saved"
+                                r["response"]["summary"] = (
+                                    f"{r['response'].get('summary', 'Saved memory.')} "
+                                    "Briefly tell the user you will memorize/remember that from now on."
+                                )
+                    if "delete_memory" in executed_names:
+                        for r in responses:
+                            if r.get("name") == "delete_memory" and r.get("response", {}).get("status") == "ok":
+                                self._memory_changed_in_turn = "deleted"
+                                r["response"]["summary"] = (
+                                    f"{r['response'].get('summary', 'Deleted memory.')} "
+                                    "Briefly tell the user you will forget that from now on."
+                                )
+                    real_desktop_tools = executed_names - {
+                        "req_frame", "finish_task",
+                        "write_memory", "get_memory", "delete_memory",
+                        "start_loop", "record_loop_progress", "ask_user_confirm",
+                        "stop_loop", "watch_screen", "stop_watch",
+                    }
+                    if real_desktop_tools:
                         self._task_had_tools = True
                         self._task_finished = False
                         self._finish_sent_for_task = False
@@ -1553,7 +2051,7 @@ class GeminiLiveEngine:
 
                     if self._cfg.uia_only and self._scanner is not None:
                         uia_text = self._scanner.format_elements_text(max_items=75)
-                        force_uia = bool(executed_names & {"observe_ui", "req_frame"})
+                        force_uia = bool(executed_names & {"observe_ui", "req_frame", "open_url"})
                         if not force_uia and self._last_uia_text and uia_text == self._last_uia_text:
                             last_res["uia_elements"] = "(unchanged — reuse element_ids above, or call observe_ui() if new menu opened)"
                         else:
@@ -1561,13 +2059,18 @@ class GeminiLiveEngine:
                             last_res["uia_elements"] = uia_text
 
                     sent_b64: Optional[str] = None
-                    req_inline_b64: Optional[str] = None
                     if not self._screen_paused:
                         if self._cfg.uia_only:
-                            if "req_frame" in executed_names:
+                            loop_needs_frame = self._loop_mgr.is_running and bool(real_desktop_tools)
+                            if "req_frame" in executed_names or "open_url" in executed_names or loop_needs_frame:
+                                frame_tag = (
+                                    "req_frame"
+                                    if "req_frame" in executed_names
+                                    else "open_url" if "open_url" in executed_names else "loop_action"
+                                )
                                 self._capturer.force_next_frame()
                                 req_inline_b64 = await self._capture_inline_frame(
-                                    loop, reason="req_frame", always_capture=True
+                                    loop, reason=frame_tag, always_capture=True
                                 )
                                 sent_b64 = req_inline_b64
                             elif "finish_task" in executed_names and self._verifier is not None and self._verifier.enabled:
@@ -1587,8 +2090,54 @@ class GeminiLiveEngine:
                         last_res["status"] = "paused"
                         last_res["summary"] = "Screen capture is paused by the user"
 
+                    if self._loop_mgr.is_running and real_desktop_tools:
+                        action_sig = "|".join(
+                            f"{r.get('name')}:{json.dumps(r.get('response', {}).get('clicked') or r.get('response', {}).get('key') or r.get('response', {}).get('action'), ensure_ascii=True)[:40]}"
+                            for r in responses
+                            if r.get("name") in real_desktop_tools
+                        )
+                        fhash = frame_digest_from_b64(sent_b64) if sent_b64 else ""
+                        lim = self._loop_mgr.record_step(action_sig=action_sig, frame_hash=fhash)
+                        if not lim["active"]:
+                            reason = lim.get("stop_reason") or "Loop limit reached."
+                            last_res["loop_stopped"] = reason
+                            last_res["summary"] = (
+                                f"{last_res.get('summary', 'Done.')} | [LOOP STOPPED]: {reason} "
+                                "Briefly tell the user you stopped."
+                            )
+                            self._speech_allowed = True
+                            self._tel(type="timeline", stage="LOOP", detail=reason, outcome="OK")
+                        else:
+                            last_res["loop_status"] = self._loop_mgr.format_status_banner(stuck=bool(lim.get("stuck")))
+
                     if "finish_task" in executed_names:
-                        if self._verifier is not None and self._verifier.enabled and sent_b64:
+                        rem_s, dl_label = self._loop_mgr.remaining_deadline_info()
+                        early_loop_block = rem_s is not None and rem_s > 10.0
+                        already_spoke = ""
+                        if early_loop_block:
+                            from loop_manager import format_duration
+                            self._task_finished = False
+                            self._finish_sent_for_task = False
+                            last_res["status"] = "incomplete"
+                            last_res["task_finished"] = False
+                            last_res["time_remaining"] = format_duration(rem_s)
+                            last_res["summary"] = (
+                                f"Loop still has {format_duration(rem_s)} left ({dl_label}). "
+                                "Do NOT call finish_task() early — keep going silently with the next batch! "
+                                "Only call stop_loop(reason=...) early if the game actually ended or you are blocked."
+                            )
+                        else:
+                            already_spoke = "".join(self._current_turn_chunks).strip()
+                            if len(already_spoke) >= 30:
+                                # Snapshot spoken answer before finish_task response so the post-tool
+                                # repeat gate immediately drops verbatim monologues in the same turn.
+                                self._last_spoken_words = self._tokenize_speech(already_spoke)
+                                self._last_spoken_at = time.monotonic()
+                                self._user_input_since_spoken = False
+                                self._current_turn_chunks = []
+                        if early_loop_block:
+                            pass
+                        elif self._verifier is not None and self._verifier.enabled and sent_b64:
                             dec = await asyncio.to_thread(
                                 self._verifier.verify_task_done,
                                 self._active_user_task or last_res.get("claimed_summary", ""),
@@ -1651,7 +2200,24 @@ class GeminiLiveEngine:
                             self._task_finished = True
                             self._finish_sent_for_task = True
                             last_res["task_finished"] = True
-                            if _looks_like_question(self._active_user_task):
+                            if self._loop_mgr.is_active:
+                                self._loop_mgr.stop("Task stop condition met.", done=True)
+                            if self._memory_changed_in_turn == "saved":
+                                last_res["summary"] = (
+                                    f"{last_res.get('claimed_summary', 'Done.')} "
+                                    "Briefly tell the user you will memorize/remember that from now on."
+                                )
+                            elif self._memory_changed_in_turn == "deleted":
+                                last_res["summary"] = (
+                                    f"{last_res.get('claimed_summary', 'Done.')} "
+                                    "Briefly tell the user you will forget that from now on."
+                                )
+                            elif len(already_spoke) >= 30:
+                                last_res["summary"] = (
+                                    f"{last_res.get('claimed_summary', 'Done.')} "
+                                    "You already answered the user above — END YOUR TURN SILENTLY WITHOUT REPEATING IT."
+                                )
+                            elif _looks_like_question(self._active_user_task):
                                 last_res["summary"] = (
                                     f"{last_res.get('claimed_summary', 'Done.')} "
                                     "Answer the user's question concisely."
@@ -1663,6 +2229,7 @@ class GeminiLiveEngine:
                                 )
                             if self._logger is not None:
                                 self._logger.log("FINISH_TASK_FINAL", f"task_finished=True (verifier=OFF) | {last_res.get('claimed_summary', '')}")
+                        # (end else: loop deadline not active)
 
             if not cancelled_by_user and self._tool_epoch == epoch and req_inline_b64:
                 # Attach the requested screenshot directly inside the req_frame functionResponse
@@ -1670,7 +2237,7 @@ class GeminiLiveEngine:
                 # INTERRUPTED double-turn race from a follow-up clientContent message).
                 attached = False
                 for r in responses:
-                    if r.get("name") == "req_frame" and r.get("response", {}).get("status") == "ok":
+                    if r.get("name") in ("req_frame", "open_url") and r.get("response", {}).get("status") == "ok":
                         r["parts"] = [
                             {"inlineData": {"mimeType": "image/jpeg", "data": req_inline_b64}}
                         ]
@@ -1689,5 +2256,7 @@ class GeminiLiveEngine:
                 model=self._cfg.model,
                 effort=normalize_thinking_level(self._cfg.thinking_level),
             )
+            if not self._task_finished:
+                self._emit("status", "thinking")
         finally:
             self._tool_in_flight = bool(self._tool_queue is not None and not self._tool_queue.empty())

@@ -45,6 +45,44 @@ SWP_FRAMECHANGED = 0x0020
 SPI_GETWORKAREA = 0x0030
 MONITOR_DEFAULTTONEAREST = 2
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
+DWMWA_CLOAKED = 14
+
+try:
+    from ui_grounding import is_overlay_title as _is_overlay_title
+except Exception:
+    def _is_overlay_title(title: str) -> bool:
+        t = (title or "").strip().lower()
+        return any(tok in t for tok in ("unhandy", "gemini 4 live overlay", "action target ring", "ai response box"))
+
+_NOISY_WINDOW_EXES = {"textinputhost.exe"}
+_NOISY_WINDOW_TITLES = {
+    "program manager",
+    "windows input experience",
+    "microsoft text input application",
+    "default ime",
+    "msctfime ui",
+}
+
+_TAB_SUFFIX_RE = re.compile(
+    r"\s+-\s+(?:"
+    r"(?:high\s+)?memory usage\s*-\s*[^-]+|"
+    r"playing audio|"
+    r"audio muted|"
+    r"part of group\s+.+"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def _clean_tab_title(value: str) -> str:
+    """Strip Chromium/Brave/Edge UIA status suffixes and invisible characters from tab titles."""
+    cleaned = _clean_window_text(value)
+    while True:
+        updated = _TAB_SUFFIX_RE.sub("", cleaned).strip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+    return cleaned
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
 SM_CXVIRTUALSCREEN = 78
@@ -224,6 +262,21 @@ def _clean_window_text(value: str) -> str:
     return " ".join(cleaned.split())
 
 
+def _is_window_cloaked(hwnd: int) -> bool:
+    """Return True for DWM-cloaked UWP/background windows that report IsWindowVisible=True."""
+    try:
+        cloaked = wintypes.DWORD(0)
+        hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            hwnd,
+            wintypes.DWORD(DWMWA_CLOAKED),
+            ctypes.byref(cloaked),
+            wintypes.DWORD(ctypes.sizeof(cloaked)),
+        )
+        return hr == 0 and bool(cloaked.value)
+    except Exception:
+        return False
+
+
 def _enum_visible_windows(exclude_hwnd: int = 0) -> list[dict[str, Any]]:
     windows: list[dict[str, Any]] = []
     EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -237,7 +290,10 @@ def _enum_visible_windows(exclude_hwnd: int = 0) -> list[dict[str, Any]]:
         buf = ctypes.create_unicode_buffer(length + 1)
         _user32.GetWindowTextW(hwnd, buf, length + 1)
         title = _clean_window_text(buf.value)
-        if not title or title == "Program Manager":
+        title_low = title.lower()
+        if not title or title_low in _NOISY_WINDOW_TITLES or _is_overlay_title(title):
+            return True
+        if _is_window_cloaked(int(hwnd)):
             return True
         rect = wintypes.RECT()
         _user32.GetWindowRect(hwnd, ctypes.byref(rect))
@@ -261,6 +317,9 @@ def _enum_visible_windows(exclude_hwnd: int = 0) -> list[dict[str, Any]]:
                         exe_name = os.path.basename(exe_path)
                 finally:
                     _kernel32.CloseHandle(h_proc)
+
+        if exe_name.lower() in _NOISY_WINDOW_EXES:
+            return True
 
         windows.append({
             "hwnd": int(hwnd),
@@ -415,11 +474,21 @@ class DesktopToolbox:
     }
 
     def _find_open_browser_window(self, browser_pref: str = "default") -> Optional[dict[str, Any]]:
-        """Return the topmost already-open browser window, optionally preferring `browser_pref`."""
+        """Return the topmost real open browser window (skipping small permission/modal popups)."""
         wins = _enum_visible_windows(self._exclude_hwnd)
-        open_browsers = [
-            w for w in wins if str(w.get("exe") or "").strip().lower() in self._BROWSER_EXE_MAP
-        ]
+        open_browsers = []
+        for w in wins:
+            if str(w.get("exe") or "").strip().lower() not in self._BROWSER_EXE_MAP:
+                continue
+            r = w.get("rect") or [0, 0, 0, 0]
+            ww = int(r[2]) - int(r[0])
+            wh = int(r[3]) - int(r[1])
+            t_low = str(w.get("title") or "").lower()
+            if ww < 400 or wh < 300:
+                continue
+            if any(p in t_low for p in ("is asking you to", "leave site", "permission requested")):
+                continue
+            open_browsers.append(w)
         if not open_browsers:
             return None
         b_key = str(browser_pref or "default").strip().lower()
@@ -456,8 +525,26 @@ class DesktopToolbox:
                 }
 
         target = _resolve_executable(APP_ALIASES.get(key, [cleaned, f"{cleaned}.exe"]))
+        extra_args: list[str] = []
         if target is None:
             target = _find_start_menu_shortcut(cleaned)
+        if target is None and any(ch.isspace() for ch in cleaned):
+            head, tail = cleaned.split(None, 1)
+            head_key = head.strip().strip('"').lower()
+            head_target = _resolve_executable(APP_ALIASES.get(head_key, [head_key, f"{head_key}.exe"]))
+            if head_target and not head_target.endswith(":") and not head_target.lower().endswith(".lnk"):
+                raw_tail = tail.strip()
+                unquoted_tail = raw_tail.strip('"')
+                if unquoted_tail and os.path.exists(unquoted_tail):
+                    target = head_target
+                    extra_args = [unquoted_tail]
+                elif raw_tail:
+                    import shlex
+                    try:
+                        extra_args = [p.strip('"') for p in shlex.split(raw_tail, posix=False) if p]
+                    except ValueError:
+                        extra_args = [unquoted_tail]
+                    target = head_target
 
         try:
             if target and target.endswith(":"):
@@ -466,7 +553,7 @@ class DesktopToolbox:
                 os.startfile(target)
             elif target:
                 creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                subprocess.Popen([target], creationflags=creation_flags, close_fds=True)
+                subprocess.Popen([target, *extra_args], creationflags=creation_flags, close_fds=True)
             else:
                 os.startfile(cleaned)
             return {
@@ -508,6 +595,18 @@ class DesktopToolbox:
             except Exception as exc:
                 return {"status": "error", "action": "open_url", "error": f"Failed to open local path '{local_path}': {exc}"}
         if "://" not in cleaned:
+            m_scheme = _re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$", cleaned)
+            if m_scheme and m_scheme.group(1).lower() not in ("localhost", "http", "https"):
+                try:
+                    os.startfile(cleaned)
+                    return {
+                        "status": "ok",
+                        "action": "open_url",
+                        "url": cleaned,
+                        "summary": f"Opened URI '{cleaned}'",
+                    }
+                except Exception as exc:
+                    return {"status": "error", "action": "open_url", "error": f"Failed to open URI '{cleaned}': {exc}"}
             cleaned = f"https://{cleaned}"
 
         b_key = str(browser or "default").strip().lower()
@@ -834,7 +933,7 @@ class DesktopToolbox:
                 if right <= left or bottom <= top:
                     continue
                 try:
-                    name = str(el.CurrentName or "").strip()
+                    name = _clean_tab_title(str(el.CurrentName or ""))
                 except Exception:
                     name = ""
                 active = False
@@ -952,6 +1051,7 @@ class DesktopToolbox:
         window_query: str = "",
         tab_numbers: Any = None,
         tab_number: Optional[int] = None,
+        tab_title: str = "",
         hwnd: int = 0,
     ) -> dict[str, Any]:
         nums: list[int] = []
@@ -969,9 +1069,11 @@ class DesktopToolbox:
                     nums.append(int(item))
                 except (TypeError, ValueError):
                     pass
+
+        t_query = _clean_window_text(tab_title).lower()
         targets = sorted({n for n in nums if n >= 1}, reverse=True)
-        if not targets:
-            return {"status": "error", "action": "close_tab", "error": "Provide 1-based tab_number or tab_numbers list (e.g. [2, 4])."}
+        if not targets and not t_query:
+            return {"status": "error", "action": "close_tab", "error": "Provide 1-based tab_number/tab_numbers (e.g. [2, 4]) or tab_title."}
 
         win = self._resolve_browser_window(window_query, hwnd=hwnd)
         if win is None:
@@ -981,6 +1083,22 @@ class DesktopToolbox:
         tabs = self._inspect_window_tabs(win["hwnd"])
         if not tabs:
             return {"status": "error", "action": "close_tab", "error": f"No tabs detected in '{win['title']}'"}
+
+        if t_query and not targets:
+            if t_query in ("active", "current", "this"):
+                targets = sorted([t["tab_number"] for t in tabs if t.get("active")], reverse=True)
+            else:
+                targets = sorted(
+                    [t["tab_number"] for t in tabs if t_query in t["title"].lower()],
+                    reverse=True,
+                )
+            if not targets:
+                return {
+                    "status": "error",
+                    "action": "close_tab",
+                    "error": f"No tab title matches '{tab_title}' in '{win['title']}'",
+                    "tabs": [{"tab_number": t["tab_number"], "title": t["title"], "active": t["active"]} for t in tabs],
+                }
 
         closed_info: list[dict[str, Any]] = []
         missing: list[int] = []
@@ -1000,6 +1118,10 @@ class DesktopToolbox:
                 "action": "close_tab",
                 "error": f"Tab number(s) {missing or targets} out of range (1..{len(tabs)}) in '{win['title']}'",
             }
+        remaining = [
+            {"tab_number": i, "title": t["title"], "active": t["active"]}
+            for i, t in enumerate(self._inspect_window_tabs(win["hwnd"]), 1)
+        ]
         labels = ", ".join(f"#{c['tab_number']} ({c['title'][:30]})" for c in reversed(closed_info))
         return {
             "status": "ok",
@@ -1008,8 +1130,55 @@ class DesktopToolbox:
             "hwnd": win["hwnd"],
             "closed_tabs": list(reversed(closed_info)),
             "skipped_out_of_range": missing,
-            "summary": f"Closed tab(s) {labels} in '{win['title']}'",
+            "remaining_tabs": remaining,
+            "summary": f"Closed tab(s) {labels} in '{win['title']}' ({len(remaining)} tab(s) remaining)",
         }
+
+    def close(
+        self,
+        target: str = "",
+        app: str = "",
+        hwnd: int = 0,
+        tab_numbers: Any = None,
+        tab_number: Optional[int] = None,
+        tab_title: str = "",
+        window_query: str = "",
+    ) -> dict[str, Any]:
+        """Unified close helper: closes browser tab(s) (by number or title) or window (by hwnd/app/title)."""
+        has_tab_arg = (
+            tab_numbers is not None
+            or tab_number is not None
+            or bool(str(tab_title or "").strip())
+        )
+        if has_tab_arg:
+            return self.close_tab(
+                window_query=window_query or app,
+                tab_numbers=tab_numbers,
+                tab_number=tab_number,
+                tab_title=tab_title,
+                hwnd=hwnd,
+            )
+
+        raw_tgt = _clean_window_text(target or app)
+        m_tab = re.fullmatch(r"(?:tab\s*#?\s*)(\d+(?:\s*,\s*\d+)*)", raw_tgt, re.IGNORECASE)
+        if m_tab:
+            return self.close_tab(window_query=window_query, tab_numbers=m_tab.group(1), hwnd=hwnd)
+        if raw_tgt.lower() in ("active tab", "current tab", "this tab"):
+            return self.close_tab(window_query=window_query, tab_title="active", hwnd=hwnd)
+
+        query = raw_tgt if not hwnd else ""
+        if not hwnd and not query:
+            return {
+                "status": "error",
+                "action": "close",
+                "error": "Provide app, target, hwnd, tab_numbers/tab_number, or tab_title.",
+            }
+        res = self.window_control("close", title_query=query, hwnd=hwnd)
+        if res.get("status") != "ok" and hwnd and raw_tgt:
+            # Stale hwnd fallback: retry by target/app title if provided
+            res = self.window_control("close", title_query=raw_tgt, hwnd=0)
+        res["action"] = "close"
+        return res
 
     def list_dir(self, path: str = ".") -> dict[str, Any]:
         target = self._resolve_path(path)

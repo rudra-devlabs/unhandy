@@ -1063,9 +1063,27 @@ _CTRL_HTML = r"""<!DOCTYPE html>
     syncDockHeight();
   }
 
+  let typingActive = false;
+  let typingPauseTimer = null;
+
+  function clearTypingTimer() {
+    if (typingPauseTimer) {
+      clearTimeout(typingPauseTimer);
+      typingPauseTimer = null;
+    }
+  }
+
+  function setTypingActive(active) {
+    if (typingActive === active) return;
+    typingActive = active;
+    post("set_typing", { active: !!active });
+  }
+
   function sendChat() {
     const txt = chatInput.value.trim();
     if (!txt) return;
+    clearTypingTimer();
+    typingActive = false;
     chatInput.value = "";
     autoSizeTextarea();
     chatInput.blur();
@@ -1110,14 +1128,34 @@ _CTRL_HTML = r"""<!DOCTYPE html>
 
   chatInput.addEventListener("mousedown", () => post("before_chat_focus"));
   chatInput.addEventListener("input", () => {
-    if (chatInput.value.trim().length > 0) clearVoicePreview();
+    const hasText = chatInput.value.trim().length > 0;
+    if (hasText) {
+      clearVoicePreview();
+      setTypingActive(true);
+      clearTypingTimer();
+      typingPauseTimer = setTimeout(() => {
+        typingPauseTimer = null;
+        if (chatInput.value.trim().length > 0) {
+          post("typing_pause", {});
+        }
+      }, 2000);
+    } else {
+      clearTypingTimer();
+      setTypingActive(false);
+    }
     autoSizeTextarea();
+  });
+  chatInput.addEventListener("blur", () => {
+    clearTypingTimer();
+    setTypingActive(false);
   });
   chatInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       sendChat();
     } else if (e.key === "Escape") {
+      clearTypingTimer();
+      setTypingActive(false);
       chatInput.blur();
       post("restore_focus");
     }
@@ -1298,10 +1336,19 @@ class _GlassWebViewHost:
     def move(self, x: int, y: int) -> None:
         self.form.Location = Point(int(x), int(y))
 
+    def raise_topmost(self) -> None:
+        if self.hwnd and sys.platform == "win32":
+            try:
+                # HWND_TOPMOST = -1, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE = 0x13
+                ctypes.windll.user32.SetWindowPos(self.hwnd, -1, 0, 0, 0, 0, 0x0013)
+            except Exception:
+                pass
+
     def show(self) -> None:
         if not self.form.Visible:
             self.form.Visible = True
             _win32_exclude_capture(self.hwnd)
+        self.raise_topmost()
 
     def hide(self) -> None:
         if self.form.Visible:
@@ -1333,6 +1380,7 @@ class OverlayWindow:
         on_toggle_actions: Callable[[bool], None],
         on_quit: Callable[[], None],
         on_user_typing: Optional[Callable[[bool], None]] = None,
+        on_typing_pause: Optional[Callable[[], None]] = None,
         on_change_effort: Optional[Callable[[str], None]] = None,
         on_change_model: Optional[Callable[[str], None]] = None,
         on_toggle_thinking: Optional[Callable[[bool], None]] = None,
@@ -1357,6 +1405,7 @@ class OverlayWindow:
         self._on_toggle_actions = on_toggle_actions
         self._on_quit = on_quit
         self._on_user_typing = on_user_typing
+        self._on_typing_pause = on_typing_pause
         self._on_change_effort = on_change_effort
         self._on_change_model = on_change_model
         self._on_toggle_thinking = on_toggle_thinking
@@ -1476,6 +1525,7 @@ class OverlayWindow:
             self._hotkey_thread.start()
 
         sta_thread = ClrThread(ThreadStart(self._run_sta))
+        sta_thread.IsBackground = True
         sta_thread.SetApartmentState(ApartmentState.STA)
         sta_thread.Start()
         sta_thread.Join()
@@ -1785,6 +1835,13 @@ class OverlayWindow:
         elif mtype == "set_typing":
             self._set_user_typing(bool(msg.get("active", False)))
 
+        elif mtype == "typing_pause":
+            if self._on_typing_pause:
+                try:
+                    self._on_typing_pause()
+                except Exception:
+                    pass
+
         elif mtype == "restore_focus":
             self._restore_target_focus()
 
@@ -1985,7 +2042,7 @@ class OverlayWindow:
         self._ring_host.show()
         cue = self._cursor_fx.event_name(label) if self._cursor_fx else 'click'
         self._ring_host.eval_js(f"window.__ringPing({json.dumps(cue)})")
-        self._ring_hide_deadline = time.monotonic() + 0.46
+        self._ring_hide_deadline = time.monotonic() + 0.65
         if self._cursor_audio and self._cursor_fx:
             self._cursor_fx.play_sound(cue)
 

@@ -37,6 +37,7 @@ RUNTIME_FILES = [
     "live_web.py",
     "local_matcher.py",
     "local_verify.py",
+    "loop_manager.py",
     "main.py",
     "memory_store.py",
     "overlay_ui.py",

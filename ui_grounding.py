@@ -55,20 +55,50 @@ def _tokenize(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", text.lower()))
 
 
+_OVERLAY_TITLES: frozenset[str] = frozenset({
+    "ai response box",
+    "action target ring",
+    "gemini 4 live overlay",
+    "unhandy",
+    "unhandy overlay",
+    "unhandy response box",
+    "free-drive overlay",
+    "unhandy notch",
+    "cursor fx test",
+})
+
+
+def is_overlay_title(title: str) -> bool:
+    return (title or "").strip().lower() in _OVERLAY_TITLES
+
+
+def _window_title(hwnd: int) -> str:
+    try:
+        length = int(_user32.GetWindowTextLengthW(hwnd))
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 1)
+        _user32.GetWindowTextW(hwnd, buf, length + 1)
+        return buf.value.strip()
+    except Exception:
+        return ""
+
+
 def _get_target_hwnd(exclude_hwnd: int = 0) -> int:
-    """Return foreground window HWND, skipping our overlay window if focused."""
+    """Return foreground window HWND, skipping all Unhandy overlay windows if focused."""
     fg = _user32.GetForegroundWindow()
-    if fg and fg != exclude_hwnd:
+    if fg and fg != exclude_hwnd and not is_overlay_title(_window_title(int(fg))):
         return int(fg)
 
     GW_HWNDNEXT = 2
     hwnd = _user32.GetTopWindow(None)
     while hwnd:
         if hwnd != exclude_hwnd and _user32.IsWindowVisible(hwnd) and not _user32.IsIconic(hwnd):
-            rect = wintypes.RECT()
-            if _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-                if (rect.right - rect.left) > 100 and (rect.bottom - rect.top) > 100:
-                    return int(hwnd)
+            if not is_overlay_title(_window_title(int(hwnd))):
+                rect = wintypes.RECT()
+                if _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                    if (rect.right - rect.left) > 100 and (rect.bottom - rect.top) > 100:
+                        return int(hwnd)
         hwnd = _user32.GetWindow(hwnd, GW_HWNDNEXT)
     return 0
 
@@ -473,8 +503,15 @@ def annotate_frame(img: Image.Image) -> Image.Image:
 
     w, h = base.size
     grid_color = (0, 220, 255, 55)
+    half_grid_color = (0, 220, 255, 22)
     label_bg = (15, 18, 24, 175)
     label_fg = (120, 235, 255, 225)
+    # Subtle 50-unit midpoint guides so visual clicks don't drift 15-20px off between 100-unit lines.
+    for half_tick in range(50, 1000, 100):
+        hx = int(round(w * half_tick / 1000.0))
+        hy = int(round(h * half_tick / 1000.0))
+        draw.line([(hx, 0), (hx, h)], fill=half_grid_color, width=1)
+        draw.line([(0, hy), (w, hy)], fill=half_grid_color, width=1)
     for tick in range(100, 1000, 100):
         gx = int(round(w * tick / 1000.0))
         gy = int(round(h * tick / 1000.0))
