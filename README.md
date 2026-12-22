@@ -1,32 +1,58 @@
-# Unhandy
+# unhandy
 
-**A fast, zero-VRAM, $0-to-run Windows desktop computer-use agent.**
+**Open source computer use agent for Windows.**
 
-> Formerly developed under `free-drive`. **Unhandy** pairs real-time **Gemini 4 Live** visual grounding with **DeepSeek v4.1 Flash** multi-step planning, **Perplexity Decider** fast routing, native Win32 UI Automation, and a dark-mode LAN monitoring dashboard — built to rival local 8B–35B open-source agents and proprietary cloud stacks without a dedicated GPU or paid subscription.
+Free, open-source, **0 GB VRAM**, single-API-key desktop agent powered by **`models/gemini-4-live`** (`MINIMAL` thinking) and local **`minishlab/potion-base-8M`**. Voice and text control, **`~1.0 s` median first action**, polished metallic-chrome overlay notch, custom cursor & sound kit, and standalone Windows installer/uninstaller.
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-ff5017.svg)](LICENSE)
+[![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-09090b.svg)](#quick-start)
+[![VRAM: 0 GB](https://img.shields.io/badge/Dedicated%20VRAM-0%20GB-ff5017.svg)](#why-unhandy)
 
 ---
 
-## Why Unhandy?
+## Why unhandy?
 
 Most desktop agents force a bad trade-off:
-- **Proprietary cloud stacks** (e.g. OpenAI Skydive on dedicated `gpt-6.1-terra` endpoints) are smart, but closed-source, paid, and locked behind custom infrastructure.
-- **Local open-source agents** (e.g. Echo Vision 1, OpenSkydive, Holo4, GUI-Owl 1.5) require **dedicated GPUs** (e.g. RX 7800 XT / 8–24+ GB VRAM) and still spend **~1–3.8 s per click** locally.
+- **Proprietary cloud stacks** (e.g. OpenAI Skydive) are fast and capable, but closed-source, paid, and locked behind custom infrastructure.
+- **Local open-source agents** (e.g. Echo Vision 1, OpenSkydive, Holo4, GUI-Owl 1.5) require **dedicated GPUs** (8–24+ GB VRAM) and still take **~1–3.8 s per click** locally.
 
-**Unhandy runs on any Windows PC with 0 GB VRAM and $0 API cost** by splitting the job into specialized, ultra-low-latency roles instead of asking one heavy model to do everything.
+**unhandy runs on any Windows 10/11 PC with 0 GB VRAM and just one Gemini API key** — combining **Gemini 4 Live** for native vision + tool execution, **Potion-8M** (`~0.1 ms` CPU embedding matching) for instant `"open <app>"` / website routing, and **Win32 UI Automation** for crisp deterministic control.
 
 ---
 
 ## Performance & Benchmarks
 
-> **Methodology note (for fair launch-video comparisons):** External numbers for Echo Vision 1, OpenSkydive, Holo, GUI-Owl, UI-Mate, UI-Venus, and Freefall are published benchmarks (72 real Windows 11 targets on a local RX 7800 XT; Freefall speed harness). Unhandy's click grounding numbers were measured on **12 and 20 real `1920×1080` desktop targets** using a single-pass `1280×720` (`q=85`) frame via `models/gemini-4-live` (`DEFAULT` / unset thinking level).
+### 1. Real-World 23-Minute Live Stress Test (`v1.0.0` Architecture)
 
-### 1. Click Grounding Accuracy & Speed vs Open-Source Alternatives
+Measured end-to-end on pure **`models/gemini-4-live` (`MINIMAL`) + `minishlab/potion-base-8M`** (zero Qwen4 fallback, zero external decider, `session_20261222_053103`):
+
+| Metric | Result |
+|---|---:|
+| Session duration | **22 min 51 s** |
+| Tasks completed | **34** *(Edge, YouTube, VS Code installer, Explorer, Chrome, Brave)* |
+| Total tool calls | **187** |
+| Tool success rate | **97.3%** *(5 errors total)* |
+| **First-action latency (median)** | **`1.03 s`** *(min **`0.67 s`**, max `3.15 s`)* |
+| `INTERRUPTED` turn races | **2** *(down from every `req_frame` before atomic image delivery)* |
+| Dedicated VRAM | **0 GB** |
+
+Standout live task timings from the same session:
+- `switch back to dark mode` (YouTube): **`0.67 s`** first action, **`7.4 s`** total
+- `close this overlay and close the sidebar` (VS Code): **`0.73 s`** first action, **`2.8 s`** total
+- `click no in this warning and close github`: **`0.74 s`** first action, **`3.1 s`** total
+- `install vs code + play Bijan Bowen's latest video on YouTube`: **`0.76 s`** first action, **`20.9 s`** total (8 tools, 0 errors)
+- `skip the ad`: **`0.85 s`** first action, **`4.0 s`** total
+- `close both these windows` (Chrome + Brave): **`1.17 s`** first action, **`4.0 s`** total
+
+### 2. Click Grounding Accuracy & Speed vs Open-Source Alternatives
+
+> **Methodology note:** External numbers for Echo Vision 1, OpenSkydive, Holo, GUI-Owl, UI-Mate, UI-Venus, and Freefall are published benchmarks (72 real Windows 11 targets on a local RX 7800 XT). unhandy's isolated grounding numbers were measured on **12 and 20 real `1920×1080` desktop targets** using a single-pass `1280×720` (`q=85`) frame via `models/gemini-4-live` (`MINIMAL` / default thinking).
 
 | Agent / Grounder | Hardware / VRAM | Accuracy | Latency / Click | Notes |
 |---|---|---|---|---|
-| **Unhandy (`gemini-4-live`, `1280×720`)** | **Cloud · 0 GB VRAM** | **12/12 ≤30 px (`3.4 px` med, `7.4 px` mean)** | **`868 ms`** | 12-target `1920×1080` suite |
-| **Unhandy (`gemini-4-live`, `1280×720`)** | **Cloud · 0 GB VRAM** | **85% ≤10 px · 95% ≤25 px (`3.0 px` med)** | **`865 ms`** | 20-target `1920×1080` suite |
-| **Unhandy (`gemini-4-live`, `640×360` ROI)** | **Cloud · 0 GB VRAM** | **10/10 dead-center (`1.5 px` med, `2.2 px` mean)** | **`777 ms`** | 2-pass quadrant crop refine |
+| **unhandy (`gemini-4-live`, `1280×720`)** | **Cloud · 0 GB VRAM** | **12/12 ≤30 px (`3.4 px` med, `7.4 px` mean)** | **`868 ms`** | 12-target `1920×1080` suite |
+| **unhandy (`gemini-4-live`, `1280×720`)** | **Cloud · 0 GB VRAM** | **85% ≤10 px · 95% ≤25 px (`3.0 px` med)** | **`865 ms`** | 20-target `1920×1080` suite |
+| **unhandy (`gemini-4-live`, `640×360` ROI)** | **Cloud · 0 GB VRAM** | **10/10 dead-center (`1.5 px` med, `2.2 px` mean)** | **`777 ms`** | 2-pass quadrant crop refine |
 | Echo Vision 1 (9B) | Local RX 7800 XT | 83.3% | `958 ms` | Echo 72-target Win11 suite |
 | Holo4 (35B) | Local RX 7800 XT | 81.9% | `3,777 ms` | Echo 72-target Win11 suite |
 | GUI-Owl 1.5 (8B) | Local RX 7800 XT | 80.6% | `1,454 ms` | Echo 72-target Win11 suite |
@@ -36,159 +62,150 @@ Most desktop agents force a bad trade-off:
 | OpenSkydive (9B) | Local RX 7800 XT | 52.8% | `2,912 ms` | Echo 72-target Win11 suite |
 | Gemini Flash-Lite (cloud baseline) | Cloud · 0 GB VRAM | 30.6% | — | Echo 72-target Win11 suite |
 
-**Speed benchmark context (published Freefall harness):**
-- Search the web: Echo `2,785 ms` vs Freefall `3,057 ms`
-- Click a button: Echo `2,735 ms` vs Freefall `2,988 ms` (Find on screen: Echo `100%` vs Freefall `0%`)
-- 16 real desktop tasks: Echo `100 s` vs Human `351 s`
-
-### 2. Why `Unhandy` Splits Planner vs Executioner (Head-to-Head Data)
-
-We benchmarked `deepseek-v4.1-flash:free` (TokenHarbor, default reasoning) against `models/gemini-4-live` across 3 real multi-step Windows tasks (web extraction + save, X.com UI navigation with a mismatched JSON screenshot trap, and error recovery after a PowerShell quoting failure):
-
-| Model | Tool-Call `submit_plan` | Verbal Plan (No Tools) | Planning Intelligence | Best Role |
-|---|---|---|---|---|
-| **`deepseek-v4.1-flash:free` (TH)** | **3/3 · `6.35 s` med** (`2.70 s` TTFT) | **3/3 · `8.35 s` med** (`7.09–8.92 s`) | Caught screenshot mismatch, recovered autonomously, switched to chunked `read_file` instead of fragile PowerShell | **Primary Planner** |
-| **`gemini-3.5-flash-lite` (Gem)** | **5/5 · `1.25 s` (`MINIMAL`) / `2.08 s` (`LOW`)** | — | Strong fast schema-valid fallback | **Fast Planner** |
-| **`qwen/qwen3.8-27b` (Groq)** | `1.41 s` (`fc=True`) | — | Ultra-fast LPU fallback | **Planner Fallback** |
-| **`gemini-4-live` (`DEFAULT` / unset)** | **3/3 · `1.47 s` med** | — | Too shallow for multi-step (1-step plans, repeated shell quoting bug) | **Executioner / Grounder / Observer** |
-| **`gemini-4-live` (`HIGH`)** | **0/3 on Free Tier** (`IN_PROGRESS` → system error) | `32.9–45.1 s` (audio paced; 1 bailed) | Missed JSON-vs-X mismatch, repeated nested `python -c` quotes | Not viable on Free Tier |
-
-**Key takeaway:** `gemini-4-live` is based on **Gemini 3 Pro + Gemini 4 Hydrogen** capabilities (per DeepMind's Gemini 4 Audio model card), which is why its single-shot **visual grounding** is Pro-class and beats Flash-Lite and 9B local models — while **DeepSeek v4.1 Flash** handles **multi-step reasoning, tool discipline, and error recovery** 4–5× faster than `gemini-4-live` on `HIGH`.
-
 ---
 
-## Architecture
+## Architecture (`v1.0.0`)
 
-```
+```text
 User (Voice / Text)
   │
   ▼
-[STT] gemini-3.5-transcribe-live
-  │
-  ▼
-[Fast Router / Triage]
-  ├─ Direct 1-step routes (open_url, targeted maximize/minimize/close, hotkey) → ~0 LLM calls
-  ├─ Visual fast-path (needs_x_y_coords → LiveGrounder 1280×720 or 360×360 refine) → ~0.8–0.9 s
-  └─ Multistep task → Planner Cascade
+[Local Fast-Path] local_matcher.py — minishlab/potion-base-8M (~0.1 ms, CPU, 0 VRAM)
+  ├─ Explicit "open <app>"     → instant open_app (no LLM round-trip)
+  ├─ "open/go to/visit <site>" → instant open_url in existing browser
+  └─ Everything else (e.g. "start a timer", multi-step tasks, questions)
         │
         ▼
-[Planner] gemini-3.5-flash-lite (Gem) / Groq qwen3.8-27b / TokenHarbor deepseek-v4.1-flash:free / Orca
-        │  (streams structured multi-step submit_plan)
+[Core Agent] live_client.py — models/gemini-4-live (MINIMAL thinking, no decider)
+  ├─ Receives UIA element tree + on-demand screenshot atomically in toolResponse.parts
+  ├─ Direct UIA element_id clicks, normalized (0-1000) visual click(x, y),
+  │  run_steps(...) batching, open_url, window/tab control, file I/O, shell
+  └─ Silent auto-reconnect with stale resumption-handle cleanup
+        │
         ▼
-[Executioner & Silent Observer] live_grounder.py — Pre-warmed 1-turn Gemini 4 Live WebSockets
-        │  • Grounding: 1280×720 (full) or native crop (quadrant) → coordinates
-        │  • Observing: emits page_loaded / step_issue / goal_done between steps
-        │  • Fallback: DecisionVerifier (~perplexity/pplx-decider-latest:free on OpenRouter)
+[Execution Layer] actions.py + desktop_tools.py + ui_grounding.py + local_verify.py
+  ├─ Win32 UI Automation snapping + invisible-char cleanup (e.g. Edge ZWSP titles)
+  ├─ Smooth Bezier cursor glide (115–420 ms) + overlay click-through bypass
+  ├─ Strict absolute-path guard on write_file (prevents stray files in app folder)
+  └─ 64-bit safe clipboard, shell, file tools, reversible Chrome cursor SFX
+        │
         ▼
-[Desktop Execution] actions.py + desktop_tools.py + ui_grounding.py
-        │  • Win32 UIA snapping + human-like Bezier cursor glide (115–420 ms)
-        │  • Configurable smooth scrolling (presets + pixel/wheel deltas)
-        │  • Overlay click-through bypass (auto-hides own chatbox only on hit)
-        │  • 64-bit safe Win32 clipboard, shell, file read/write, app/URL launchers
-        ▼
-[Observability] Terminal TUI + Dark-Mode LAN Web Dashboard (--expose) + Session Replay (viewer.py)
+[UI & Observability]
+  ├─ Top-edge metallic chrome + #ff5017 enamel notch (Fraunces 600 Italic, local WOFF2)
+  ├─ Terminal TUI (terminal_tui.py)
+  ├─ Dark-mode LAN Web Dashboard (live_web.py via --expose)
+  └─ Split-screen Session Replay (viewer.py)
 ```
 
----
-
-## How We Minimized Latency (Engineering Highlights)
-
-1. **1-Turn Pre-Warmed Standby WebSockets (`live_grounder.py`):** Eliminates both cold TLS/WS handshakes *and* context bleed / `65K` TPM creep from multi-turn Live API sessions — every grounding or observer call hits a fresh, already-connected socket.
-2. **Resolution Sweet Spot (`1280×720`, JPEG `q=85`):** Benchmarked against `768×432`, `1024×576`, and native `1920×1080`. `1280×720` gave the best accuracy (`3.0–3.4 px` median) with only `+25–67 ms` over lower resolutions.
-3. **`DEFAULT` (Unset) Thinking Mode on Live API:** Avoids `gemini-4-live`'s async `IN_PROGRESS` background reasoning loop (which stalls/errors on Free Tier keys at `LOW+`), guaranteeing synchronous `toolCall` emission in **`~777–955 ms`**.
-4. **Zero-LLM Direct Routes:** Parses obvious `open_url`, window controls (`maximize`/`minimize`/`close`), and `hotkey` commands directly in `hybrid_engine.py` before calling any planner.
-5. **`needs_x_y_coords` Rescue Gate + `360×360` Crop Refine:** Rescues single-clause actions misclassified as `multistep_task` and refines clicks on a zoomed crop upscaled to `512×512`.
-6. **Persistent HTTP Connections + Fast Failover:** Keeps warm connections alive across providers and fails over automatically on timeouts/protocol errors (`12 s` HTTP timeout on planner calls).
-7. **Wait-Before-Expectation-Gate:** Runs queued `wait` steps *before* checking the previous step's expectation so slow page loads don't trigger wasted replans.
+> **Why we simplified to `gemini-4-live` + `potion-base-8M`:** Early experiments split planning (`deepseek-v4.1-flash:free`), deciding (`pplx-decider`), grounding (`qwen4-35b-a3b`), and observing (`live_grounder.py`). Removing the extra hops cut first-action latency from **~3–7 s** down to **`~1.03 s` median** and eliminated cross-model handoff mistakes. The earlier multi-model modules remain in the repository for reference and offline regression testing (`audit/offline_checks.py`: **27/27 OK**), while `main.py` runs strictly on `gemini-4-live` (`MINIMAL`) + `potion-base-8M`.
 
 ---
 
-## Key Experiments We Ran
+## Key Engineering Highlights
 
-- **NVIDIA NIM decision models:** `perplexity-ai/pplx-decider-v1.3` hit `307.4 ms` median on text, but **all NIM vision models returned `HTTP 503`** (safety screening outage) — so vision routing moved to **OpenRouter `~perplexity/pplx-decider-latest:free`** + **Gemini 4 Live**.
-- **`gemini-4-live` resolution & thinking sweeps:** Locked in **`1280×720` (`q=85`) + `DEFAULT` (unset)** after measuring `12` and `20` real UI targets. Verified `thinkingBudget` is rejected (`WS 1007`) and `LOW`/`MEDIUM`/`HIGH` enter `interactionStatus: "IN_PROGRESS"` (returning *"A system error occurred"* on Free Tier even with `behavior: "NON_BLOCKING"`).
-- **SVG path vector drawing benchmark:** Tested custom stroke generation for complex shapes — **`deepseek-v4.1-flash:free` (TH)** generated a crisp, shaded vector sedan (`12.3 s`, 42 strokes, 757 points), far ahead of direct coordinate sketching.
-- **Planner shootout (image + `submit_plan`):** Compared `gemini-3.1-flash-lite`, `gemini-3.5-flash-lite`, `qwen/qwen3.8-27b` (Groq), `deepseek-v4.1-flash:free` (TokenHarbor), and `gemini-4-live` (`DEFAULT` & `HIGH`). Upgraded default Gemini planner from `3.1` → `3.5-flash-lite`, raised planner `max_tokens` floor from `512` → `2048` (preventing mid-JSON truncation), and added TokenHarbor DeepSeek as a free high-intelligence tier.
-- **Real-world 164 s multistep stress test:** Verified 64-bit Win32 clipboard (`18,134 chars` read live in one shot) and pinpointed next-up prompt/guardrail improvements (shell quoting avoidance, skipping `live_observe` before step 1, fuller `run_command` summary output, `goal_done` guard).
+- **Atomic `req_frame` Image Delivery (`live_client.py`):** Screenshots are attached directly inside `functionResponses[i]["parts"]` instead of sending a separate `clientContent` turn — eliminating competing blind turns, `INTERRUPTED` storms, and duplicate actions.
+- **Strict `"open"`-Only Potion Shortcut (`local_matcher.py`):** Static `minishlab/potion-base-8M` embeddings + fuzzy matching launch apps in `<1 ms` CPU time when you say `"open <app>"`, while letting action phrases like `"start a timer"` or `"start a stopwatch"` reach Gemini 4 Live properly.
+- **Clean WebSocket Recovery (`_classify_ws_error`):** Clears stale resumption handles on `1008`/inactivity/`session not found` errors and silently reconnects (`0.4 s` initial delay) instead of leaking raw `BidiGenerateContent` errors into the overlay.
+- **All-Sites Loading Discipline:** Instructs the agent to call `req_frame(wait_ms=2500)` on blank/skeleton pages instead of hitting `F5`, clicking empty space, or re-typing URLs into the address bar.
+- **Safe File & Window Handling:** `write_file` rejects bare relative paths with smart directory hints (`Documents`/`Desktop`/last used path); `_clean_window_text()` strips hidden Unicode format characters (fixing Edge's `"Microsoft\u200b Edge"` title mismatch).
+- **Locked Minimal Hotkeys:**
+  | Hotkey | Action |
+  |---|---|
+  | `Alt + Space` | Toggle floating chatbox |
+  | `Alt + V` | Toggle microphone |
+  | `Alt + R` | Pause / Resume actions |
+  | `Alt + S` | Toggle overlay subtitles |
+  | `Alt + Q` | Quit |
 
 ---
 
-## Features
+## UI, Cursor Kit & Installer
 
-- **Voice + Text Control:** Realtime microphone STT (`gemini-3.5-transcribe-live`), optional live TTS (`live_tts.py`), and floating on-screen overlay (`overlay_ui.py`).
-- **Human-Like Input (`actions.py`):** Fitts-law-inspired smooth cursor glide with subtle quadratic Bezier arcs (`115–420 ms`, `Esc` to abort, `SMOOTH_CURSOR=false` to disable), configurable smooth scrolling, and automatic click-through bypass for Unhandy's own overlay.
-- **Rich Desktop Toolbox (`desktop_tools.py`):** File read/write, clipboard, app/URL launching, shell commands, UIA tree scanning (`ui_grounding.py`), and batch CLI (`free_drive_cli.py` with `find` / `click-desc` / quadrant ROI support).
-- **Live Dark-Mode LAN Dashboard (`live_web.py`):** Start with `-e` / `--expose` (`--port 8765`) to monitor agent reasoning, steps, latencies, active model `(provider)` tags, and latest frames from any phone or second PC on your LAN.
-- **Split-Screen Session Replay (`viewer.py`):** Frame-accurate MP4 playback synced to transcripts, tool calls, latencies, and UIA snap offsets (`HTTP 206` range scrubbing).
+- **Metallic Chrome Notch (`overlay_ui.py`):** MacBook-style top-flush inverted notch with brushed silver/gunmetal chrome rim, `#ff5017` orange enamel fill, subtle animated specular glint, and offline-bundled **`Fraunces` 600 Italic** variable font (`unhandy_assets/fonts/Fraunces-Italic.woff2`).
+- **Custom Cursor & Sound Kit (`unhandy_assets/`):** 5 native Windows cursors (`.cur`/`.ani`), 14 crisp `24 kHz` mono `.wav` SFX cues, `motion.js`, and optional reversible system-wide cursor installer (`windows_cursor.py`).
+- **Standalone Windows Installer & Uninstaller (`installer/`):**
+  - `UnhandySetup.exe` (`~18 MB`): matte-dark frameless WebView2 setup wizard (zero outer glow), scrollable layout with pinned footer, isolated `.venv`, minimal runtime `requirements.txt`, optional local-only `GEMINI_API_KEY` entry, Desktop/Start Menu/Startup shortcuts, and permanent arrow `.ico`.
+  - `UnhandyUninstall.exe` (`~17 MB`): matching GUI uninstaller registered in **Windows Settings → Apps → Installed apps** (`HKCU`), stops running processes, restores backed-up Windows cursors, cleans shortcuts & registry entry, with optional checkboxes for logs, `.env`, and Potion-8M cache.
 
 ---
 
 ## Quick Start
 
-### 1. Install
+### Option A — Windows Installer (Recommended)
+1. Download and run **`UnhandySetup.exe`** from [Releases](https://github.com/rudra-devlabs/unhandy/releases).
+2. *(Optional)* Paste your `GEMINI_API_KEY` in setup (saved strictly in your local `.env`).
+3. Launch **unhandy** from the Desktop or Start Menu shortcut.
+
+### Option B — Run from Source
 ```powershell
 git clone https://github.com/rudra-devlabs/unhandy.git
 cd unhandy
-pip install -r requirements.txt
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
 ```
 
-### 2. Configure `.env`
-Copy `.env.example` to `.env` and add the API keys you want to use:
+Add your Gemini API key to `.env`:
 ```env
 GEMINI_API_KEY=your_gemini_api_key_here
 GEMINI_LIVE_MODEL=models/gemini-4-live
+ACTIVE_MODEL=gemini
 GEMINI_THINKING_LEVEL=MINIMAL
-
-# Optional / recommended planner & decision providers
-TOKENHARBOR_API_KEY=your_tokenharbor_key_here
-OPENROUTER_API_KEY=your_openrouter_key_here
-GROQ_API_KEY=your_groq_key_here
-ORCAROUTER_API_KEY=your_orcarouter_key_here
-NVIDIA_API_KEY=your_nvidia_nim_key_here
-
+DECISION_VERIFIER_ENABLED=false
 SCREEN_FPS=1.5
 SUBTITLES_ENABLED=true
+UNHANDY_CURSOR=chrome
+UNHANDY_CURSOR_SOUND=on
 ```
 *(Never commit `.env` or share raw API keys.)*
 
-### 3. Run
+Run:
 ```powershell
-# Standard desktop agent (TUI + floating overlay)
+# Start unhandy (TUI + top-edge chrome notch overlay)
 python main.py
 
-# With dark-mode live monitoring dashboard exposed on LAN (default port 8765)
+# Start with dark-mode LAN monitoring dashboard (default port 8765)
 python main.py --expose
 python main.py -e --port 8765
 
 # Replay recorded sessions in browser
 python viewer.py
+
+# Run offline regression suite (27 checks, zero API calls)
+python audit/offline_checks.py
+```
+
+### Rebuild Installer & Uninstaller
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File installer\build_uninstaller.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File installer\build_installer.ps1
 ```
 
 ---
 
-## Key Files
+## Project Structure
 
-| File | Purpose |
+| Path | Purpose |
 |---|---|
-| `main.py` | Entry point, CLI flags (`-e`/`--expose`, `--port`), provider wiring, TUI |
-| `hybrid_engine.py` | Planner cascade, fast 1-step direct routes, `needs_x_y_coords` rescue, step execution loop |
-| `live_grounder.py` | Pre-warmed 1-turn `models/gemini-4-live` WebSocket grounder & silent observer |
-| `decision_verifier.py` | OpenRouter `pplx-decider` fallback, quadrant ROI math, `360×360` zoom refine |
-| `actions.py` | Smooth cursor glide, configurable smooth scroll, overlay click-through bypass |
-| `desktop_tools.py` | 64-bit safe clipboard, shell, file I/O, app/URL launching |
+| `main.py` | Entry point, locked `gemini-4-live` (`MINIMAL`) runtime, CLI flags (`-e`/`--expose`, `--port`) |
+| `live_client.py` | Gemini 4 Live WebSocket engine, atomic `req_frame`, `"open"`-only Potion routing, clean reconnects |
+| `local_matcher.py` | Zero-VRAM `minishlab/potion-base-8M` + fuzzy app/website matcher (`~0.1 ms` CPU) |
+| `local_verify.py` | Deterministic local post-action verification |
+| `overlay_ui.py` | Hardware-composited click-through WebView2 overlay & metallic chrome notch |
+| `actions.py` | Win32 input dispatch, smooth Bezier cursor glide, UTF-16 typing, overlay bypass |
+| `desktop_tools.py` | Safe file I/O (absolute-path `write_file`), 64-bit clipboard, shell, window/tab control, ZWSP cleanup |
 | `ui_grounding.py` | Windows UI Automation element tree scanner & semantic snapping |
-| `free_drive_cli.py` | Scriptable CLI (`find`, `click-desc`, `--quadrant`, `batch`) |
-| `live_web.py` | Stdlib dark-mode LAN monitoring dashboard (SSE + live frame preview) |
-| `viewer.py` | Split-screen local session replay server with HTTP Range video scrubbing |
-| `terminal_tui.py` | Terminal UI with live listener broadcast & state snapshots |
-| `overlay_ui.py` | Always-on-top compact status/chat overlay |
+| `windows_cursor.py` | Reversible system-wide unhandy Chrome cursor utility |
+| `terminal_tui.py` | Live Rich terminal UI with minimal locked shortcuts |
+| `live_web.py` | Stdlib dark-mode LAN monitoring dashboard (SSE + frame preview) |
+| `viewer.py` / `viewer_static/` | Split-screen local session replay server with HTTP Range video scrubbing |
+| `unhandy_assets/` | Chrome cursor art, native `.cur`/`.ani`, 14 `.wav` SFX, and `Fraunces-Italic.woff2` |
+| `installer/` | Frameless matte-dark Setup & Uninstall GUIs + PyInstaller build scripts + `unhandy.ico` |
+| `audit/` | Technical review (`UNHANDY_REVIEW.md`), `offline_checks.py` (27/27), latency & trace tools |
+| `docs/` | `DESIGN.md`, `PRODUCT.md`, `ISSUES_AND_FIXES.md`, `execution-flow.excalidraw` |
 
 ---
 
-## Roadmap (Next Up)
+## License
 
-- Skip `live_observe` when `total_executed == 0` to eliminate false early replans.
-- Stronger planner rules to prefer `read_file(path, start_line, end_line)` over nested PowerShell one-liners.
-- Preserve fuller multi-line `run_command` output in step summaries.
-- Guard `goal_done` on continuation and file-write goals so outputs are always saved and verified before reporting done.
-- Re-benchmark `gemini-4-live` at `LOW`/`MEDIUM`/`HIGH` once tested on a billing-enabled Tier 1 key.
+Released under the [MIT License](LICENSE).
