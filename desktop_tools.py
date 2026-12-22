@@ -482,6 +482,30 @@ class DesktopToolbox:
         cleaned = str(url or "").strip()
         if not cleaned:
             return {"status": "error", "error": "url is required"}
+        # Route local Windows paths (e.g. C:\Users\..., ~/Documents) to File Explorer instead of prepending https://
+        import re as _re
+        if "://" not in cleaned and (_re.match(r"^[a-zA-Z]:[\\/]", cleaned) or cleaned.startswith(("~\\", "~/"))):
+            local_path = Path(os.path.expandvars(cleaned)).expanduser()
+            if not local_path.exists():
+                return {"status": "error", "action": "open_url", "error": f"Local path not found: {local_path}"}
+            try:
+                if local_path.is_dir():
+                    subprocess.Popen(["explorer.exe", str(local_path)], close_fds=True)
+                    return {
+                        "status": "ok",
+                        "action": "open_url",
+                        "path": str(local_path),
+                        "summary": f"Opened local folder '{local_path}' in File Explorer",
+                    }
+                os.startfile(str(local_path))
+                return {
+                    "status": "ok",
+                    "action": "open_url",
+                    "path": str(local_path),
+                    "summary": f"Opened local file '{local_path}'",
+                }
+            except Exception as exc:
+                return {"status": "error", "action": "open_url", "error": f"Failed to open local path '{local_path}': {exc}"}
         if "://" not in cleaned:
             cleaned = f"https://{cleaned}"
 
@@ -1062,18 +1086,65 @@ class DesktopToolbox:
             "summary": f"{'Appended to' if append else 'Wrote'} {target} ({len(text)} chars)",
         }
 
-    def search_files(self, pattern: str, path: str = ".") -> dict[str, Any]:
+    def search_files(
+        self,
+        pattern: str,
+        path: str = ".",
+        timeout_sec: float = 3.0,
+        max_depth: int = 6,
+    ) -> dict[str, Any]:
+        import fnmatch
         root = self._resolve_path(path)
         if not root.exists():
             return {"status": "error", "action": "search_files", "error": f"Path not found: {root}"}
         pat = str(pattern or "*").strip()
-        matches = [str(p.relative_to(root)) for p in root.rglob(pat) if ".git" not in p.parts][:60]
+        pat_low = pat.lower()
+        deadline = time.monotonic() + max(0.5, min(15.0, float(timeout_sec or 3.0)))
+        depth_limit = max(1, min(12, int(max_depth or 6)))
+        skip_dirs = {
+            ".git", ".venv", "venv", "env", "node_modules", "__pycache__",
+            "appdata", ".cache", "site-packages", "dist", "build", "target",
+            "$recycle.bin", "system volume information", ".npm", ".cargo",
+            ".rustup", ".gradle", ".m2", "logs",
+        }
+        matches: list[str] = []
+        timed_out = False
+        root_str = str(root)
+        root_depth = root_str.rstrip("\\/").count(os.sep)
+
+        for cur_dir, dir_names, file_names in os.walk(root_str, topdown=True):
+            if time.monotonic() > deadline or len(matches) >= 60:
+                timed_out = time.monotonic() > deadline
+                break
+            cur_depth = cur_dir.rstrip("\\/").count(os.sep) - root_depth
+            if cur_depth >= depth_limit:
+                dir_names[:] = []
+            else:
+                dir_names[:] = [
+                    d for d in dir_names
+                    if d.lower() not in skip_dirs and not d.startswith(".Trash")
+                ]
+            for name in file_names:
+                if fnmatch.fnmatch(name.lower(), pat_low):
+                    try:
+                        rel = os.path.relpath(os.path.join(cur_dir, name), root_str)
+                    except ValueError:
+                        rel = os.path.join(cur_dir, name)
+                    matches.append(rel)
+                    if len(matches) >= 60:
+                        break
+            if time.monotonic() > deadline:
+                timed_out = True
+                break
+
+        note = " (search timed out — pass a more specific subfolder for deeper results)" if timed_out else ""
         return {
             "status": "ok",
             "action": "search_files",
             "path": str(root),
             "matches": matches,
-            "summary": f"Found {len(matches)} matches for '{pat}' in {root.name}",
+            "timed_out": timed_out,
+            "summary": f"Found {len(matches)} matches for '{pat}' in {root.name}{note}",
         }
 
     def run_command(self, command: str, cwd: str = ".", timeout_sec: int = 15) -> dict[str, Any]:
