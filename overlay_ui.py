@@ -670,7 +670,7 @@ _CTRL_HTML = r"""<!DOCTYPE html>
     height: 100%;
     background: transparent !important;
     overflow: hidden;
-    font-family: "Segoe UI Variable", "Segoe UI", -apple-system, sans-serif;
+    font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, sans-serif;
     user-select: none;
   }
   .dock {
@@ -686,25 +686,52 @@ _CTRL_HTML = r"""<!DOCTYPE html>
   .prompt-box {
     position: relative;
     width: 100%;
-    max-width: 640px;
+    max-width: 650px;
+    min-height: 52px;
     display: flex;
     align-items: center;
-    background: rgba(11, 14, 22, 0.93);
+    gap: 10px;
+    background: rgba(11, 11, 13, 0.96);
     border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 22px;
-    padding: 8px 16px;
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    border-radius: 26px;
+    padding: 7px 14px 7px 16px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
     cursor: grab;
   }
   .prompt-box:active { cursor: grabbing; }
   .prompt-box:focus-within {
-    border-color: rgba(96, 165, 250, 0.65);
-    box-shadow: 0 10px 30px rgba(37, 99, 235, 0.22);
+    border-color: rgba(255, 80, 23, 0.48);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 80, 23, 0.12);
   }
   .prompt-box.voice-active {
-    border-color: rgba(56, 189, 248, 0.55);
-    box-shadow: 0 10px 28px rgba(14, 165, 233, 0.22);
+    border-color: rgba(255, 80, 23, 0.62);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.62), 0 0 18px rgba(255, 80, 23, 0.18);
+  }
+
+  /* Left metallic orange unhandy cursor emblem */
+  .brand-cursor {
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+  }
+  .brand-cursor img {
+    width: 30px;
+    height: 30px;
+    object-fit: contain;
+    filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.65));
+  }
+
+  /* Input slot */
+  .input-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
   }
   .prompt-box textarea {
     width: 100%;
@@ -712,16 +739,19 @@ _CTRL_HTML = r"""<!DOCTYPE html>
     outline: none;
     resize: none;
     background: transparent;
-    color: #f8fafc;
+    color: #f7f6f2;
     font-family: inherit;
-    font-size: 13.5px;
-    line-height: 1.42;
+    font-size: 16px;
+    font-weight: 450;
+    line-height: 1.38;
+    letter-spacing: -0.01em;
     max-height: 92px;
-    min-height: 22px;
-    padding: 1px 0;
+    min-height: 24px;
+    padding: 2px 0;
+    caret-color: #ff5017;
   }
   .prompt-box textarea::placeholder {
-    color: #64748b;
+    color: #9e9d9a;
   }
   .prompt-box.voice-active textarea::placeholder {
     color: transparent;
@@ -730,18 +760,18 @@ _CTRL_HTML = r"""<!DOCTYPE html>
     position: absolute;
     opacity: 0;
     pointer-events: auto;
-    inset: 8px 16px;
-    width: calc(100% - 32px);
-    height: calc(100% - 16px);
+    inset: 0;
+    width: 100%;
+    height: 100%;
   }
   .voice-preview {
     display: none;
     width: 100%;
     pointer-events: none;
-    color: #dbeafe;
-    font-size: 13.5px;
-    line-height: 1.42;
-    padding: 1px 0;
+    color: #ffe9de;
+    font-size: 15.5px;
+    line-height: 1.38;
+    padding: 2px 0;
     max-height: 92px;
     overflow-y: auto;
     scrollbar-width: none;
@@ -752,36 +782,144 @@ _CTRL_HTML = r"""<!DOCTYPE html>
   .prompt-box.voice-active .voice-preview {
     display: block;
   }
-  .voice-mic-tag {
-    color: #38bdf8;
-    margin-right: 4px;
-  }
   .voice-caret {
     display: inline-block;
-    width: 2px;
-    height: 1.02em;
+    width: 2.2px;
+    height: 1.04em;
     vertical-align: -0.14em;
     margin-left: 2px;
-    background: #60a5fa;
+    background: #ff5017;
     border-radius: 1px;
     opacity: 0;
     transition: opacity 0.18s ease;
   }
   .voice-caret.active {
-    opacity: 0.92;
+    opacity: 0.96;
     animation: voiceBlink 0.85s ease-in-out infinite;
   }
   @keyframes voiceBlink {
-    0%, 100% { opacity: 0.92; }
-    50% { opacity: 0.15; }
+    0%, 100% { opacity: 0.96; }
+    50% { opacity: 0.14; }
+  }
+
+  /* Right toggle icons: Speaker (TTS) + Mic (STT) */
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .icon-btn {
+    position: relative;
+    width: 38px;
+    height: 38px;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: #67676f; /* dull grey when OFF */
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    padding: 0;
+    transition: color 0.16s ease, transform 0.12s ease, background 0.16s ease;
+  }
+  .icon-btn:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: #8f8f97;
+  }
+  .icon-btn:active {
+    transform: scale(0.93);
+  }
+  .icon-btn svg {
+    position: relative;
+    z-index: 2;
+    width: 21px;
+    height: 21px;
+    transition: filter 0.16s ease;
+  }
+  /* Subtle concentric orange ring beneath active icon (matches reference) */
+  .icon-btn::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: 2px;
+    width: 28px;
+    height: 10px;
+    transform: translateX(-50%) scale(0.75);
+    border-radius: 50%;
+    border: 1.4px solid rgba(255, 80, 23, 0);
+    background: radial-gradient(ellipse at center, rgba(255, 80, 23, 0) 0%, transparent 72%);
+    box-shadow: 0 0 0 rgba(255, 80, 23, 0);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  .icon-btn.on {
+    color: #ff5017; /* vibrant orange when ON */
+  }
+  .icon-btn.on:hover {
+    color: #ff6b35;
+    background: rgba(255, 80, 23, 0.08);
+  }
+  .icon-btn.on svg {
+    filter: drop-shadow(0 0 6px rgba(255, 80, 23, 0.45));
+  }
+  .icon-btn.on::after {
+    opacity: 1;
+    transform: translateX(-50%) scale(1);
+    border-color: rgba(255, 80, 23, 0.65);
+    background: radial-gradient(ellipse at center, rgba(255, 80, 23, 0.36) 0%, transparent 72%);
+    box-shadow: 0 0 10px rgba(255, 80, 23, 0.42);
+  }
+  .icon-btn .slash {
+    opacity: 1;
+    transition: opacity 0.14s ease;
+  }
+  .icon-btn.on .slash {
+    opacity: 0;
+  }
+  .icon-btn .wave {
+    opacity: 0;
+    transition: opacity 0.14s ease;
+  }
+  .icon-btn.on .wave {
+    opacity: 1;
   }
 </style>
 </head>
 <body>
 <div class="dock" id="dock">
   <div class="prompt-box" id="promptBox">
-    <div class="voice-preview" id="voicePreview"><span class="voice-mic-tag">🎙</span><span id="voiceTyped"></span><span class="voice-caret" id="voiceCaret"></span></div>
-    <textarea id="chatInput" rows="1" placeholder="Type prompt or Alt+V voice… (Alt+Space · Alt+M · Alt+Z · Alt+T · Alt+Q)"></textarea>
+    <div class="brand-cursor" aria-hidden="true">
+      <img id="cursorImg" src="__CURSOR_DATA_URI__" alt="" />
+    </div>
+
+    <div class="input-wrap">
+      <div class="voice-preview" id="voicePreview"><span id="voiceTyped"></span><span class="voice-caret" id="voiceCaret"></span></div>
+      <textarea id="chatInput" rows="1" placeholder="Ask unhandy..."></textarea>
+    </div>
+
+    <div class="controls">
+      <button class="icon-btn" id="btnTts" type="button" title="Toggle voice output (TTS)" aria-label="Toggle TTS" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M11 5L6 9H3v6h3l5 4V5z"/>
+          <path d="M15.5 8.5a5 5 0 0 1 0 7" class="wave"/>
+          <path d="M18.8 5.8a9 9 0 0 1 0 12.4" class="wave"/>
+          <line x1="22" y1="9" x2="16" y2="15" class="slash"/>
+          <line x1="16" y1="9" x2="22" y2="15" class="slash"/>
+        </svg>
+      </button>
+
+      <button class="icon-btn" id="btnMic" type="button" title="Toggle microphone (STT · Alt+V)" aria-label="Toggle STT mic" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="9" y="3" width="6" height="11" rx="3"/>
+          <path d="M5 10.5a7 7 0 0 0 14 0"/>
+          <line x1="12" y1="17.5" x2="12" y2="21"/>
+          <line x1="8.5" y1="21" x2="15.5" y2="21"/>
+          <line x1="4" y1="4" x2="20" y2="20" class="slash"/>
+        </svg>
+      </button>
+    </div>
   </div>
 </div>
 
@@ -793,6 +931,14 @@ _CTRL_HTML = r"""<!DOCTYPE html>
   const voicePreview = document.getElementById("voicePreview");
   const voiceTypedEl = document.getElementById("voiceTyped");
   const voiceCaret = document.getElementById("voiceCaret");
+  const btnTts = document.getElementById("btnTts");
+  const btnMic = document.getElementById("btnMic");
+  const cursorImg = document.getElementById("cursorImg");
+
+  if (!cursorImg.getAttribute("src") || cursorImg.getAttribute("src").startsWith("__")) {
+    cursorImg.parentElement.style.display = "none";
+  }
+
   let lastRequiredH = 0;
   let dragging = false;
 
@@ -904,7 +1050,7 @@ _CTRL_HTML = r"""<!DOCTYPE html>
   }
 
   function syncDockHeight() {
-    const needed = Math.max(54, Math.ceil(dock.getBoundingClientRect().height));
+    const needed = Math.max(66, Math.ceil(dock.getBoundingClientRect().height));
     if (Math.abs(needed - lastRequiredH) >= 2) {
       lastRequiredH = needed;
       post("ctrl_resize", { height: needed });
@@ -913,7 +1059,7 @@ _CTRL_HTML = r"""<!DOCTYPE html>
 
   function autoSizeTextarea() {
     chatInput.style.height = "auto";
-    chatInput.style.height = Math.min(92, Math.max(22, chatInput.scrollHeight)) + "px";
+    chatInput.style.height = Math.min(92, Math.max(24, chatInput.scrollHeight)) + "px";
     syncDockHeight();
   }
 
@@ -926,8 +1072,30 @@ _CTRL_HTML = r"""<!DOCTYPE html>
     post("send_text", { text: txt });
   }
 
+  function applyToggleUI(state) {
+    if (!state) return;
+    const micOn = !state.micMuted;
+    const ttsOn = !!state.ttsEnabled;
+    btnMic.classList.toggle("on", micOn);
+    btnMic.setAttribute("aria-pressed", String(micOn));
+    btnTts.classList.toggle("on", ttsOn);
+    btnTts.setAttribute("aria-pressed", String(ttsOn));
+  }
+
+  btnMic.addEventListener("mousedown", (e) => e.stopPropagation());
+  btnMic.addEventListener("click", (e) => {
+    e.stopPropagation();
+    post("action", { kind: "toggle_mic" });
+  });
+
+  btnTts.addEventListener("mousedown", (e) => e.stopPropagation());
+  btnTts.addEventListener("click", (e) => {
+    e.stopPropagation();
+    post("action", { kind: "toggle_tts" });
+  });
+
   promptBox.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || e.target === chatInput) return;
+    if (e.button !== 0 || e.target === chatInput || e.target.closest(".icon-btn")) return;
     dragging = true;
     post("drag_begin", {});
   });
@@ -956,6 +1124,9 @@ _CTRL_HTML = r"""<!DOCTYPE html>
   });
 
   window.__ctrlSync = (patch) => {
+    if (patch.state) {
+      applyToggleUI(patch.state);
+    }
     if (patch.focusChat) {
       chatInput.focus();
     }
@@ -965,7 +1136,6 @@ _CTRL_HTML = r"""<!DOCTYPE html>
       if (patch.voiceInterim) {
         updateVoiceTypewriter(patch.voiceInterim, false);
       } else if (!vDone || !vTargetText) {
-        // Ignore empty clear right after a finalized hold unless nothing was finalized
         if (!vDone) updateVoiceTypewriter("", true);
       }
     }
@@ -1151,8 +1321,8 @@ class _GlassWebViewHost:
 class OverlayWindow:
     """Per-pixel transparent DWM + WebView2 floating overlay with independent AI box."""
 
-    CTRL_W_DIP = 660
-    CTRL_PILL_H_DIP = 56
+    CTRL_W_DIP = 680
+    CTRL_PILL_H_DIP = 70
     RING_SIZE_DIP = 64
 
     def __init__(
@@ -1178,6 +1348,7 @@ class OverlayWindow:
         initial_model: str = "qwen",
         initial_thinking: bool = False,
         initial_qwen_mode: str = "computer_use",
+        initial_tts: bool = True,
         fps: float = 1.5,
     ) -> None:
         self._on_send_text = on_send_text
@@ -1208,6 +1379,7 @@ class OverlayWindow:
         self.qwen_mode = initial_qwen_mode if initial_qwen_mode in ("normal", "computer_use") else "computer_use"
         self.chat_open = True
         self.mic_muted = True
+        self.tts_enabled = bool(initial_tts)
         self.screen_paused = False
         self.actions_enabled = True
         self._fps = fps
@@ -1244,11 +1416,19 @@ class OverlayWindow:
             try:
                 import unhandy_assets
                 if os.getenv('UNHANDY_CURSOR', 'chrome').lower() == 'chrome':
-                    self._ctrl_html = unhandy_assets.style_prompt(_CTRL_HTML)
+                    self._ctrl_html = unhandy_assets.style_prompt(
+                        _CTRL_HTML.replace("__CURSOR_DATA_URI__", unhandy_assets.image_url("chrome-64.png"))
+                    )
                     self._ring_html = unhandy_assets.overlay_html()
                 self._cursor_fx = unhandy_assets
             except (ImportError, OSError):
                 pass  # A partial installation can still use the original ring.
+        if "__CURSOR_DATA_URI__" in self._ctrl_html:
+            try:
+                import unhandy_assets
+                self._ctrl_html = self._ctrl_html.replace("__CURSOR_DATA_URI__", unhandy_assets.image_url("chrome-64.png"))
+            except (ImportError, OSError):
+                self._ctrl_html = self._ctrl_html.replace("__CURSOR_DATA_URI__", "")
         size = 100 if self._ring_html != _RING_HTML else self.RING_SIZE_DIP
         self._ring_size = round(size * self._dpi_scale)
 
@@ -1482,18 +1662,17 @@ class OverlayWindow:
         self.mic_muted = not self.mic_muted
         self._on_toggle_mic(self.mic_muted)
         self._sync_ctrl(state=self._state_dict(), voiceInterim="")
-        if not self.mic_muted:
-            msg = "Mic ON · Gemini 3.5 Transcribe Live" if self.active_model == "qwen" else "Mic ON · Gemini 4 Live"
+        self._restore_target_focus()
+
+    def _impl_toggle_tts(self) -> None:
+        if self._on_toggle_tts is not None:
+            try:
+                self.tts_enabled = bool(self._on_toggle_tts())
+            except Exception:
+                self.tts_enabled = not self.tts_enabled
         else:
-            msg = "Mic OFF"
-        self._show_box_text(
-            msg,
-            is_notice=True,
-            badge="MIC",
-            reset=True,
-            complete=True,
-            hold_seconds=2.5,
-        )
+            self.tts_enabled = not self.tts_enabled
+        self._sync_ctrl(state=self._state_dict())
         self._restore_target_focus()
 
     def _impl_toggle_screen(self) -> None:
@@ -1633,6 +1812,8 @@ class OverlayWindow:
                 self._impl_toggle_chatbox()
             elif kind == "toggle_mic":
                 self._impl_toggle_mic()
+            elif kind == "toggle_tts":
+                self._impl_toggle_tts()
             elif kind == "toggle_screen":
                 self._impl_toggle_screen()
             elif kind == "toggle_actions":
@@ -1717,6 +1898,7 @@ class OverlayWindow:
             "subtitles": self.subtitles_enabled,
             "chatOpen": self.chat_open,
             "micMuted": self.mic_muted,
+            "ttsEnabled": self.tts_enabled,
             "screenPaused": self.screen_paused,
             "actionsEnabled": self.actions_enabled,
         }
@@ -2102,19 +2284,8 @@ class OverlayWindow:
                     complete=True,
                     hold_seconds=2.5,
                 )
-            elif payload == "toggle_tts" and self._on_toggle_tts is not None:
-                try:
-                    tts_on = bool(self._on_toggle_tts())
-                except Exception:
-                    tts_on = False
-                self._show_box_text(
-                    f"TTS: {'ON (Koda)' if tts_on else 'OFF'}",
-                    is_notice=True,
-                    badge="TTS",
-                    reset=True,
-                    complete=True,
-                    hold_seconds=2.5,
-                )
+            elif payload == "toggle_tts":
+                self._impl_toggle_tts()
             elif payload == "toggle_thinking":
                 if self.active_model == "qwen":
                     self._impl_toggle_qwen_thinking()

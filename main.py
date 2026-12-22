@@ -619,13 +619,14 @@ def main() -> None:
         on_cycle_effort=None,
         on_toggle_verifier=None,
         on_cycle_decision=None,
-        on_toggle_tts=None,
+        on_toggle_tts=route_toggle_tts,
         on_ready_hwnd=register_overlay_hwnd,
         initial_subtitles=subtitles,
         initial_effort="MINIMAL",
         initial_model="gemini",
         initial_thinking=False,
         initial_qwen_mode=qwen_mode,
+        initial_tts=tts_enabled[0],
         fps=fps,
     )
     ui_ref.append(ui)

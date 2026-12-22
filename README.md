@@ -202,7 +202,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File installer\build_installer.ps
 | `unhandy_assets/` | Chrome cursor art, native `.cur`/`.ani`, 14 `.wav` SFX, and `Fraunces-Italic.woff2` |
 | `installer/` | Frameless matte-dark Setup & Uninstall GUIs + PyInstaller build scripts + `unhandy.ico` |
 | `audit/` | Technical review (`UNHANDY_REVIEW.md`), `offline_checks.py` (27/27), latency & trace tools |
-| `docs/` | `DESIGN.md`, `PRODUCT.md`, `ISSUES_AND_FIXES.md`, `execution-flow.excalidraw` |
+| `docs/` | `DESIGN.md`, `PRODUCT.md`, `execution-flow.excalidraw` |
 
 ---
 
