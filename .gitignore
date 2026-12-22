@@ -1,0 +1,38 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Python / virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Runtime logs & local caches
+logs/
+*.log
+.cli_uia_cache.json
+unhandy_assets/.cursor_backup.json
+
+# Packaging & installer build outputs
+build/
+dist/
+*.spec
+*.egg-info/
+
+# Local experiments, launch media & side projects (kept locally, not pushed)
+edit/
+freefall/
+game_experiment/
+hyperfind/
+test_folder/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

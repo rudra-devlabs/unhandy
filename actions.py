@@ -1,0 +1,1606 @@
+from contextlib import contextmanager
+import ctypes
+from ctypes import wintypes
+import math
+import os
+import random
+import time
+from typing import Any, Callable, Optional
+
+
+# ------------------------------------------------------------------ Win32 SendInput
+INPUT_MOUSE = 0
+INPUT_KEYBOARD = 1
+
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_MIDDLEDOWN = 0x0020
+MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_HWHEEL = 0x01000
+MOUSEEVENTF_ABSOLUTE = 0x8000
+
+KEYEVENTF_EXTENDEDKEY = 0x0001
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+
+WHEEL_DELTA = 120
+VK_ESCAPE = 0x1B
+
+ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("_input",)
+    _fields_ = [("type", wintypes.DWORD), ("_input", _INPUT_UNION)]
+
+
+_user32 = ctypes.windll.user32
+
+
+def _send_inputs(items: list[INPUT]) -> None:
+    if not items:
+        return
+    arr = (INPUT * len(items))(*items)
+    sent = int(_user32.SendInput(len(items), arr, ctypes.sizeof(INPUT)))
+    if sent != len(items):
+        raise RuntimeError(f"SendInput failed: sent {sent}/{len(items)} events")
+
+
+def _screen_size() -> tuple[int, int]:
+    return max(1, int(_user32.GetSystemMetrics(0))), max(1, int(_user32.GetSystemMetrics(1)))
+
+
+def is_escape_pressed() -> bool:
+    return bool(_user32.GetAsyncKeyState(VK_ESCAPE) & 0x8000)
+
+
+# Virtual key map for common keys and modifiers
+VK_MAP: dict[str, int] = {
+    "backspace": 0x08,
+    "tab": 0x09,
+    "enter": 0x0D,
+    "return": 0x0D,
+    "shift": 0x10,
+    "ctrl": 0x11,
+    "control": 0x11,
+    "alt": 0x12,
+    "pause": 0x13,
+    "capslock": 0x14,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "space": 0x20,
+    "pageup": 0x21,
+    "pagedown": 0x22,
+    "end": 0x23,
+    "home": 0x24,
+    "left": 0x25,
+    "up": 0x26,
+    "right": 0x27,
+    "down": 0x28,
+    "printscreen": 0x2C,
+    "insert": 0x2D,
+    "delete": 0x2E,
+    "del": 0x2E,
+    "win": 0x5B,
+    "super": 0x5B,
+    "lwin": 0x5B,
+    "rwin": 0x5C,
+    "apps": 0x5D,
+    "multiply": 0x6A,
+    "add": 0x6B,
+    "subtract": 0x6D,
+    "divide": 0x6F,
+    "volume_mute": 0xAD,
+    "volume_down": 0xAE,
+    "volume_up": 0xAF,
+    "media_next": 0xB0,
+    "media_prev": 0xB1,
+    "media_play_pause": 0xB3,
+    ";": 0xBA,
+    "semicolon": 0xBA,
+    "=": 0xBB,
+    "equal": 0xBB,
+    "equals": 0xBB,
+    "plus": 0xBB,
+    ",": 0xBC,
+    "comma": 0xBC,
+    "-": 0xBD,
+    "minus": 0xBD,
+    ".": 0xBE,
+    "period": 0xBE,
+    "dot": 0xBE,
+    "/": 0xBF,
+    "slash": 0xBF,
+    "`": 0xC0,
+    "backtick": 0xC0,
+    "[": 0xDB,
+    "\\": 0xDC,
+    "backslash": 0xDC,
+    "]": 0xDD,
+    "'": 0xDE,
+    "quote": 0xDE,
+}
+for _i in range(1, 13):
+    VK_MAP[f"f{_i}"] = 0x6F + _i
+for _c in range(ord("a"), ord("z") + 1):
+    VK_MAP[chr(_c)] = _c - 32  # A-Z
+for _d in range(10):
+    VK_MAP[str(_d)] = 0x30 + _d
+
+EXTENDED_VKS = {
+    0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
+    0x2D, 0x2E, 0x5B, 0x5C, 0x5D,
+}
+
+
+THINKING_LEVELS: tuple[str, ...] = ("MINIMAL", "LOW", "MEDIUM", "HIGH")
+
+
+def normalize_thinking_level(level: str) -> str:
+    """Normalize thinkingLevel to one of MINIMAL, LOW, MEDIUM, or HIGH."""
+    cleaned = str(level or "MINIMAL").strip().upper()
+    return cleaned if cleaned in THINKING_LEVELS else "MINIMAL"
+
+
+# ------------------------------------------------------------------ Gemini Live Tool Schemas
+FUNCTION_DECLARATIONS: list[dict[str, Any]] = [
+    {
+        "name": "click",
+        "behavior": "BLOCKING",
+        "description": (
+            "Click, double-click, triple-click, right-click, or press-and-hold a UI element. "
+            "PREFER passing element_id from the UIA elements list (clicks dead-center on that element). "
+            "Alternatively pass normalized (x, y) on the 0-1000 grid if clicking by coordinates from a screenshot. "
+            "Use clicks=2 for double-click, button='right' for right-click, or hold_ms (e.g. 600) to press-and-hold."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "element_id": {
+                    "type": "INTEGER",
+                    "description": "1-based element ID from the UIA elements list (preferred).",
+                },
+                "x": {"type": "INTEGER", "description": "Normalized X coordinate (0-1000), if not using element_id."},
+                "y": {"type": "INTEGER", "description": "Normalized Y coordinate (0-1000), if not using element_id."},
+                "target_name": {
+                    "type": "STRING",
+                    "description": "Optional visible text or icon label when using (x, y).",
+                },
+                "button": {
+                    "type": "STRING",
+                    "description": "Mouse button: 'left', 'right', or 'middle'. Defaults to 'left'.",
+                },
+                "clicks": {
+                    "type": "INTEGER",
+                    "description": "Number of clicks (1 for single, 2 for double, 3 for triple). Defaults to 1.",
+                },
+                "hold_ms": {
+                    "type": "INTEGER",
+                    "description": "Optional hold duration in milliseconds (50-5000) before releasing.",
+                },
+            },
+        },
+    },
+    {
+        "name": "move_mouse",
+        "behavior": "BLOCKING",
+        "description": "Move/hover the mouse cursor onto element_id from the UIA list, or normalized (x, y) coordinates.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "element_id": {
+                    "type": "INTEGER",
+                    "description": "1-based element ID from the UIA elements list (preferred).",
+                },
+                "x": {"type": "INTEGER", "description": "Normalized X coordinate (0-1000), if not using element_id."},
+                "y": {"type": "INTEGER", "description": "Normalized Y coordinate (0-1000), if not using element_id."},
+                "target_name": {
+                    "type": "STRING",
+                    "description": "Optional visible text or icon label to snap onto near (x, y).",
+                },
+            },
+        },
+    },
+    {
+        "name": "drag",
+        "behavior": "BLOCKING",
+        "description": (
+            "Press and drag smoothly from start to end. Pass from_element_id and/or to_element_id from the UIA list, "
+            "or normalized (x1, y1) -> (x2, y2) on the 0-1000 grid. Use for drag-and-drop, sliders, window moving, or selection."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "from_element_id": {"type": "INTEGER", "description": "Start UIA element ID."},
+                "to_element_id": {"type": "INTEGER", "description": "End UIA element ID."},
+                "x1": {"type": "INTEGER", "description": "Start normalized X (0-1000)."},
+                "y1": {"type": "INTEGER", "description": "Start normalized Y (0-1000)."},
+                "x2": {"type": "INTEGER", "description": "End normalized X (0-1000)."},
+                "y2": {"type": "INTEGER", "description": "End normalized Y (0-1000)."},
+                "duration_ms": {
+                    "type": "INTEGER",
+                    "description": "Drag duration in milliseconds (100-2000). Defaults to 280.",
+                },
+                "button": {
+                    "type": "STRING",
+                    "description": "Mouse button: 'left' or 'right'. Defaults to 'left'.",
+                },
+            },
+        },
+    },
+    {
+        "name": "scroll",
+        "behavior": "BLOCKING",
+        "description": (
+            "Scroll the mouse wheel at element_id from the UIA list or normalized (x, y) (defaults to screen center). "
+            "Control distance with either signed notches (`dy` -50..50, negative=DOWN, positive=UP; `dx` negative=LEFT, positive=RIGHT), "
+            "OR `direction` ('down'|'up'|'left'|'right') + `amount` (number OR 'tiny'|'small'|'medium'|'large'|'half_page'|'page'|'full_page'), "
+            "OR `pixels` (100px ≈ 1 notch). Set `unit`='notches'|'pages'|'pixels'. Scrolls smoothly by default."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "element_id": {"type": "INTEGER", "description": "Optional UIA element ID to scroll over."},
+                "x": {"type": "INTEGER", "description": "Normalized X coordinate (0-1000)."},
+                "y": {"type": "INTEGER", "description": "Normalized Y coordinate (0-1000)."},
+                "dy": {"type": "INTEGER", "description": "Vertical scroll notches (-50..50; negative = down, positive = up)."},
+                "dx": {"type": "INTEGER", "description": "Horizontal scroll notches (-50..50; negative = left, positive = right)."},
+                "direction": {"type": "STRING", "description": "Optional direction: 'down', 'up', 'left', or 'right'."},
+                "amount": {"type": "STRING", "description": "Optional scroll amount when using direction: integer notches or 'tiny'(2)|'small'(3)|'medium'(6)|'large'(12)|'half_page'(5)|'page'(10)|'full_page'(14)."},
+                "pixels": {"type": "INTEGER", "description": "Optional approximate scroll distance in pixels (converted at ~100px/notch)."},
+                "unit": {"type": "STRING", "description": "Unit for numeric dy/dx/amount: 'notches' (default), 'pages', or 'pixels'."},
+                "smooth": {"type": "BOOLEAN", "description": "If true (default), pulse scroll smoothly in small steps."},
+            },
+        },
+    },
+    {
+        "name": "type_text",
+        "behavior": "BLOCKING",
+        "description": "Type text into the currently focused input field.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "text": {"type": "STRING", "description": "The text string to type."},
+                "press_enter": {
+                    "type": "BOOLEAN",
+                    "description": "Whether to press Enter after typing. Defaults to false.",
+                },
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "press_key",
+        "behavior": "BLOCKING",
+        "description": "Press a single key (e.g. 'enter', 'tab', 'esc', 'backspace', 'win', 'up', 'down', 'f5').",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "key": {"type": "STRING", "description": "Key name to press."},
+            },
+            "required": ["key"],
+        },
+    },
+    {
+        "name": "hotkey",
+        "behavior": "BLOCKING",
+        "description": "Press a keyboard shortcut combination, e.g. ['ctrl', 'c'], ['alt', 'tab'], ['ctrl', 'l'], ['win', 'd'].",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "keys": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "List of keys to press simultaneously.",
+                },
+            },
+            "required": ["keys"],
+        },
+    },
+    {
+        "name": "wait",
+        "behavior": "BLOCKING",
+        "description": "Wait briefly for an app or webpage to finish loading (100 to 4000 ms).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "ms": {"type": "INTEGER", "description": "Milliseconds to wait. Defaults to 500."},
+            },
+        },
+    },
+    {
+        "name": "run_steps",
+        "behavior": "BLOCKING",
+        "description": (
+            "Execute a sequence of up to 20 deterministic UI steps in ONE call without round-trip delay, "
+            "returning step outcomes and the updated UIA elements list at the end. "
+            "Ideal for opening apps (click Windows/Start element -> wait 500 -> type_text -> wait 200 -> press_key 'enter'), "
+            "selecting + typing, hotkeys, or multi-step form fills."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "steps": {
+                    "type": "ARRAY",
+                    "description": "Ordered list of action objects to run sequentially.",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "action": {
+                                "type": "STRING",
+                                "description": (
+                                    "Action name: 'click', 'move_mouse', 'drag', 'scroll', "
+                                    "'type_text', 'press_key', 'hotkey', 'wait', or 'click_and_type'."
+                                ),
+                            },
+                            "element_id": {"type": "INTEGER", "description": "UIA element_id (preferred for click/scroll/move_mouse/click_and_type)."},
+                            "from_element_id": {"type": "INTEGER", "description": "Start UIA element_id for drag."},
+                            "to_element_id": {"type": "INTEGER", "description": "End UIA element_id for drag."},
+                            "x": {"type": "INTEGER", "description": "Normalized X (0-1000)."},
+                            "y": {"type": "INTEGER", "description": "Normalized Y (0-1000)."},
+                            "x1": {"type": "INTEGER", "description": "Drag start X (0-1000)."},
+                            "y1": {"type": "INTEGER", "description": "Drag start Y (0-1000)."},
+                            "x2": {"type": "INTEGER", "description": "Drag end X (0-1000)."},
+                            "y2": {"type": "INTEGER", "description": "Drag end Y (0-1000)."},
+                            "target_name": {"type": "STRING", "description": "Optional control label when using (x, y)."},
+                            "button": {"type": "STRING", "description": "'left', 'right', or 'middle'."},
+                            "clicks": {"type": "INTEGER", "description": "1, 2 (double-click), or 3."},
+                            "hold_ms": {"type": "INTEGER", "description": "Hold duration in ms for click (50-5000)."},
+                            "dy": {"type": "INTEGER", "description": "Vertical scroll notches (-50..50; neg=down, pos=up)."},
+                            "dx": {"type": "INTEGER", "description": "Horizontal scroll notches (-50..50; neg=left, pos=right)."},
+                            "direction": {"type": "STRING", "description": "Scroll direction: 'down'|'up'|'left'|'right'."},
+                            "amount": {"type": "STRING", "description": "Scroll amount: number or 'tiny'|'small'|'medium'|'large'|'half_page'|'page'|'full_page'."},
+                            "pixels": {"type": "INTEGER", "description": "Approximate scroll pixels (~100px/notch)."},
+                            "unit": {"type": "STRING", "description": "'notches'|'pages'|'pixels'."},
+                            "smooth": {"type": "BOOLEAN", "description": "Smooth multi-step scroll (default true)."},
+                            "text": {"type": "STRING", "description": "Text for type_text or click_and_type."},
+                            "press_enter": {"type": "BOOLEAN", "description": "Press Enter after typing."},
+                            "key": {"type": "STRING", "description": "Key name for press_key."},
+                            "keys": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Keys list for hotkey."},
+                            "ms": {"type": "INTEGER", "description": "Wait duration in ms for wait."},
+                            "duration_ms": {"type": "INTEGER", "description": "Drag duration in ms."},
+                        },
+                        "required": ["action"],
+                    },
+                },
+            },
+            "required": ["steps"],
+        },
+    },
+    {
+        "name": "observe_ui",
+        "behavior": "BLOCKING",
+        "description": (
+            "Refresh and return the active window's numbered UIA elements list (text-only, no screenshot). "
+            "Use after opening a menu/dialog or whenever you need fresh element_id values."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {},
+        },
+    },
+    {
+        "name": "req_frame",
+        "behavior": "BLOCKING",
+        "description": (
+            "Explicitly capture and send a fresh screenshot of the screen (optionally after waiting wait_ms). "
+            "Use ONLY when UIA elements are not enough (e.g. images, drawing canvases, unlabeled icons, or visual verification)."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "wait_ms": {
+                    "type": "INTEGER",
+                    "description": "Optional milliseconds to wait before capturing (0 to 4000). Defaults to 0.",
+                },
+            },
+        },
+    },
+    {
+        "name": "finish_task",
+        "behavior": "BLOCKING",
+        "description": (
+            "Call this ONLY when you believe the user's task is completely done on screen. "
+            "Runs Gemini Decision 2 visual verification against the latest screenshot and returns task_finished=true "
+            "ONLY if the task is genuinely complete; otherwise returns task_finished=false so you must keep working."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "summary": {
+                    "type": "STRING",
+                    "description": "Short summary of the completed result visible on screen.",
+                },
+            },
+        },
+    },
+    {
+        "name": "act_on_ui",
+        "behavior": "BLOCKING",
+        "description": (
+            "High-precision UI action routed through local UIA lookup or Qwen 4 35B visual grounding. "
+            "Prefer this over raw click(x, y) when clicking small web buttons, icons, canvas tools, or inputs, "
+            "or dragging on canvas without guessing coordinates."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "instruction": {
+                    "type": "STRING",
+                    "description": "Clear visual description of what to interact with, e.g. 'Click the Line tool in Excalidraw toolbar' or 'Click the Amazon search box'.",
+                },
+                "action": {
+                    "type": "STRING",
+                    "description": "One of: 'left_click' (default), 'right_click', 'double_click', 'move_mouse', 'drag', 'scroll', 'click_and_type'.",
+                },
+                "ui_element": {
+                    "type": "STRING",
+                    "description": "Exact button/tab/menu label if native Windows UI (optional, enables <50ms UIA click).",
+                },
+                "text": {
+                    "type": "STRING",
+                    "description": "Text to type after clicking when action='click_and_type'.",
+                },
+                "press_enter": {
+                    "type": "BOOLEAN",
+                    "description": "Press Enter after typing (when action='click_and_type').",
+                },
+                "pixels": {
+                    "type": "INTEGER",
+                    "description": "Scroll notches when action='scroll' (negative=down, positive=up).",
+                },
+            },
+            "required": ["instruction"],
+        },
+    },
+]
+
+DIRECT_TOOL_DECLARATIONS: list[dict[str, Any]] = [
+    {
+        "name": "open_app",
+        "behavior": "BLOCKING",
+        "description": "Launch a Windows app directly by name (e.g. 'brave', 'chrome', 'edge', 'notepad', 'calc', 'code', 'explorer', 'terminal', 'paint', 'settings'). Use instead of clicking Start/taskbar.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "app_name": {"type": "STRING", "description": "App name or executable."},
+            },
+            "required": ["app_name"],
+        },
+    },
+    {
+        "name": "open_url",
+        "behavior": "BLOCKING",
+        "description": (
+            "Open a website URL in the already-opened browser window and focus it (if any browser window is open). "
+            "Do NOT open a new window unless the user explicitly requested a new window."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "url": {"type": "STRING", "description": "URL to open (e.g. 'https://excalidraw.com' or 'amazon.in')."},
+                "browser": {"type": "STRING", "description": "'default', 'brave', 'chrome', or 'edge'. Defaults to 'default' (reuses currently open browser)."},
+            },
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "list_windows",
+        "behavior": "BLOCKING",
+        "description": "List currently open top-level windows with index, hwnd, titles, executable names, and minimized/browser flags.",
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
+        "name": "focus_window",
+        "behavior": "BLOCKING",
+        "description": "Restore and bring an open window matching title_query (or hwnd) to the foreground.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "title_query": {"type": "STRING", "description": "Substring of the window title or exe name."},
+                "hwnd": {"type": "INTEGER", "description": "Optional window hwnd handle from list_windows()."},
+            },
+        },
+    },
+    {
+        "name": "window_control",
+        "behavior": "BLOCKING",
+        "description": "Control an open window: 'minimize', 'maximize', 'restore', 'close', or 'focus'.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "'minimize', 'maximize', 'restore', 'close', or 'focus'."},
+                "title_query": {"type": "STRING", "description": "Optional window title/exe match (defaults to top window)."},
+                "hwnd": {"type": "INTEGER", "description": "Optional window hwnd handle from list_windows()."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "list_tabs",
+        "behavior": "BLOCKING",
+        "description": "List numbered tabs (1..N left-to-right) inside an open browser window.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "window_query": {"type": "STRING", "description": "Optional browser title/exe substring from list_windows() (defaults to open browser window)."},
+                "hwnd": {"type": "INTEGER", "description": "Optional browser hwnd handle from list_windows()."},
+            },
+        },
+    },
+    {
+        "name": "close_tab",
+        "behavior": "BLOCKING",
+        "description": "Close one or multiple numbered tabs at once in an open browser window (1-based tab_numbers from list_tabs).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "window_query": {"type": "STRING", "description": "Optional browser title/exe substring from list_windows()."},
+                "tab_numbers": {
+                    "type": "ARRAY",
+                    "items": {"type": "INTEGER"},
+                    "description": "One or more 1-based tab numbers to close (e.g. [2] or [2, 4, 5]).",
+                },
+                "tab_number": {"type": "INTEGER", "description": "Single 1-based tab number (if tab_numbers is not passed)."},
+                "hwnd": {"type": "INTEGER", "description": "Optional browser hwnd handle from list_windows()."},
+            },
+        },
+    },
+    {
+        "name": "list_dir",
+        "behavior": "BLOCKING",
+        "description": "List files and folders inside a directory (defaults to current workspace '.').",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "path": {"type": "STRING", "description": "Directory path (relative to workspace or absolute). Defaults to '.'."},
+            },
+        },
+    },
+    {
+        "name": "read_file",
+        "behavior": "BLOCKING",
+        "description": "Read lines from a local text/code file cleanly without opening an editor.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "path": {"type": "STRING", "description": "File path."},
+                "start_line": {"type": "INTEGER", "description": "1-based start line (default 1)."},
+                "end_line": {"type": "INTEGER", "description": "1-based end line (default 150)."},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "write_file",
+        "behavior": "BLOCKING",
+        "description": "Create or overwrite (or append to) a local file directly. ALWAYS pass a full absolute path (or '~/...'), never a bare relative path, so files are never written inside Unhandy's own folder.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "path": {"type": "STRING", "description": "Full absolute target file path (e.g. 'C:\\Users\\...\\Documents\\test_folder\\index.html' or '~/Desktop/file.txt'). Relative paths are rejected."},
+                "content": {"type": "STRING", "description": "Full text content to write."},
+                "append": {"type": "BOOLEAN", "description": "Append instead of overwriting. Defaults to false."},
+            },
+            "required": ["path", "content"],
+        },
+    },
+    {
+        "name": "search_files",
+        "behavior": "BLOCKING",
+        "description": "Find files matching a glob pattern (e.g. '*.html', '*.py') inside a folder.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "pattern": {"type": "STRING", "description": "Glob pattern like '*.html' or '*main*'."},
+                "path": {"type": "STRING", "description": "Root folder (defaults to '.')."},
+            },
+            "required": ["pattern"],
+        },
+    },
+    {
+        "name": "run_command",
+        "behavior": "BLOCKING",
+        "description": "Run a PowerShell command directly and get exit code, stdout, and stderr. Confirm with user before destructive commands.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "command": {"type": "STRING", "description": "PowerShell command to execute."},
+                "cwd": {"type": "STRING", "description": "Working directory (defaults to '.')."},
+                "timeout_sec": {"type": "INTEGER", "description": "Timeout in seconds (2-60, default 15)."},
+            },
+            "required": ["command"],
+        },
+    },
+    {
+        "name": "clipboard",
+        "behavior": "BLOCKING",
+        "description": "Read ('get') or copy ('set') text on the Windows clipboard.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "'get' or 'set'."},
+                "text": {"type": "STRING", "description": "Text to copy when action='set'."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "media_control",
+        "behavior": "BLOCKING",
+        "description": "Control media/audio: 'play_pause', 'next', 'prev', 'volume_up', 'volume_down', or 'mute'.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "Media action name."},
+            },
+            "required": ["action"],
+        },
+    },
+]
+
+FUNCTION_DECLARATIONS.extend(DIRECT_TOOL_DECLARATIONS)
+
+
+def _schema_to_openai(node: Any) -> Any:
+    if isinstance(node, dict):
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if k == "type" and isinstance(v, str):
+                out[k] = v.lower()
+            else:
+                out[k] = _schema_to_openai(v)
+        return out
+    if isinstance(node, list):
+        return [_schema_to_openai(x) for x in node]
+    return node
+
+
+def get_openai_direct_tools() -> list[dict[str, Any]]:
+    """Return DIRECT_TOOL_DECLARATIONS formatted as OpenAI/NIM function tool specs."""
+    tools: list[dict[str, Any]] = []
+    for d in DIRECT_TOOL_DECLARATIONS:
+        tools.append({
+            "type": "function",
+            "function": {
+                "name": d["name"],
+                "description": d["description"],
+                "parameters": _schema_to_openai(d["parameters"]),
+            },
+        })
+    return tools
+
+
+def get_function_declarations(thinking_level: str = "MINIMAL") -> list[dict[str, Any]]:
+    """Return tool declarations configured for the chosen thinkingLevel.
+
+    MINIMAL supports BLOCKING calls; LOW/MEDIUM/HIGH require NON_BLOCKING calls.
+    """
+    level = normalize_thinking_level(thinking_level)
+    behavior = "BLOCKING" if level == "MINIMAL" else "NON_BLOCKING"
+    return [{**decl, "behavior": behavior} for decl in FUNCTION_DECLARATIONS]
+
+
+# ------------------------------------------------------------------ Executor
+class DesktopActionExecutor:
+    """Executes normalized 0-1000 desktop actions via Windows SendInput with Esc kill-switch."""
+
+    def __init__(
+        self,
+        on_visual: Optional[Callable[[int, int, str], None]] = None,
+        on_kill_switch: Optional[Callable[[], None]] = None,
+        snap_lookup: Optional[Callable[[str, int, int], Any]] = None,
+        point_lookup: Optional[Callable[[int, int], Optional[str]]] = None,
+        name_lookup: Optional[Callable[[str], Any]] = None,
+        id_lookup: Optional[Callable[[int], Any]] = None,
+        ground_lookup: Optional[Callable[[str, str], dict[str, Any]]] = None,
+        toolbox: Any = None,
+    ) -> None:
+        self.enabled = True
+        self._on_visual = on_visual
+        self._on_kill_switch = on_kill_switch
+        self._snap_lookup = snap_lookup
+        self._point_lookup = point_lookup
+        self._name_lookup = name_lookup
+        self._id_lookup = id_lookup
+        self._ground_lookup = ground_lookup
+        self._toolbox = toolbox
+        self._overlay_hwnd: int = 0
+
+    def set_overlay_hwnd(self, hwnd: int) -> None:
+        """Register overlay/chatbox HWND so clicks underneath it pass through cleanly."""
+        self._overlay_hwnd = int(hwnd or 0)
+
+    def _point_hits_overlay(self, px: int, py: int, pad: int = 8) -> bool:
+        hwnd = self._overlay_hwnd
+        if not hwnd:
+            return False
+        try:
+            if not _user32.IsWindowVisible(hwnd):
+                return False
+            rc = wintypes.RECT()
+            if not _user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                return False
+            return (rc.left - pad) <= px <= (rc.right + pad) and (rc.top - pad) <= py <= (rc.bottom + pad)
+        except Exception:
+            return False
+
+    @contextmanager
+    def _bypass_overlay_if_hit(self, *points: tuple[int, int]):
+        """Temporarily hide own overlay/chatbox ONLY if a target coordinate lies beneath it.
+
+        Restores with SW_SHOWNOACTIVATE so the target app keeps focus and no click is swallowed.
+        """
+        hwnd = self._overlay_hwnd
+        should_hide = bool(hwnd) and any(self._point_hits_overlay(px, py) for px, py in points)
+        if not should_hide:
+            yield False
+            return
+        try:
+            _user32.ShowWindow(hwnd, 0)  # SW_HIDE
+            time.sleep(0.015)
+            yield True
+        finally:
+            try:
+                time.sleep(0.025)
+                _user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+            except Exception:
+                pass
+
+    @staticmethod
+    def _clamp_norm(val: Any) -> int:
+        return max(0, min(1000, int(round(float(val)))))
+
+    def _norm_to_px(self, nx: Any, ny: Any) -> tuple[int, int]:
+        sw, sh = _screen_size()
+        cx = self._clamp_norm(nx)
+        cy = self._clamp_norm(ny)
+        px = int(round(cx * (sw - 1) / 1000.0))
+        py = int(round(cy * (sh - 1) / 1000.0))
+        return px, py
+
+    @staticmethod
+    def _px_to_abs(px: int, py: int) -> tuple[int, int]:
+        sw, sh = _screen_size()
+        ax = int(round(px * 65535 / max(1, sw - 1)))
+        ay = int(round(py * 65535 / max(1, sh - 1)))
+        return max(0, min(65535, ax)), max(0, min(65535, ay))
+
+    @staticmethod
+    def _get_cursor_pos() -> Optional[tuple[int, int]]:
+        try:
+            pt = wintypes.POINT()
+            if _user32.GetCursorPos(ctypes.byref(pt)):
+                return int(pt.x), int(pt.y)
+        except Exception:
+            pass
+        return None
+
+    def _move_abs(self, px: int, py: int) -> None:
+        ax, ay = self._px_to_abs(px, py)
+        _send_inputs(
+            [
+                INPUT(
+                    type=INPUT_MOUSE,
+                    mi=MOUSEINPUT(
+                        dx=ax,
+                        dy=ay,
+                        mouseData=0,
+                        dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+                        time=0,
+                        dwExtraInfo=0,
+                    ),
+                )
+            ]
+        )
+
+    def _move_smooth(
+        self,
+        px: int,
+        py: int,
+        *,
+        duration_s: Optional[float] = None,
+        hover_settle_s: float = 0.025,
+    ) -> bool:
+        """Glide cursor smoothly along a gentle curved path with human-like easing.
+
+        Returns False if aborted mid-glide by Esc kill switch, True otherwise.
+        Honors `SMOOTH_CURSOR=0|false` env override for instant moves.
+        """
+        smooth_on = os.environ.get("SMOOTH_CURSOR", "true").strip().lower() not in ("0", "false", "no", "off")
+        cur = self._get_cursor_pos() if smooth_on else None
+        if cur is None:
+            self._move_abs(px, py)
+            return True
+
+        sx, sy = cur
+        dx = px - sx
+        dy = py - sy
+        dist = math.hypot(dx, dy)
+        if dist < 4.0:
+            self._move_abs(px, py)
+            return True
+
+        # Fitts-like duration: snappy for short hops (~115ms), smooth across screen (~420ms max)
+        if duration_s is None:
+            dur = max(0.115, min(0.42, 0.095 + 0.0085 * math.sqrt(dist)))
+        else:
+            dur = max(0.04, min(1.5, float(duration_s)))
+
+        steps = max(10, min(55, int(round(dur / 0.008))))
+        step_dt = dur / steps
+
+        # Subtle quadratic Bezier arc perpendicular to travel (never robotic straight line)
+        nx_p = -dy / dist
+        ny_p = dx / dist
+        arc_mag = min(32.0, dist * 0.045) * random.choice((-1.0, 1.0)) * random.uniform(0.35, 1.0)
+        ctrl_x = (sx + px) * 0.5 + nx_p * arc_mag
+        ctrl_y = (sy + py) * 0.5 + ny_p * arc_mag
+
+        t_start = time.perf_counter()
+        for i in range(1, steps + 1):
+            if is_escape_pressed():
+                self.enabled = False
+                if self._on_kill_switch:
+                    self._on_kill_switch()
+                return False
+            u = i / steps
+            # Quintic smootherstep: smooth acceleration & soft deceleration into target
+            t = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+            inv = 1.0 - t
+            cx = inv * inv * sx + 2.0 * inv * t * ctrl_x + t * t * px
+            cy = inv * inv * sy + 2.0 * inv * t * ctrl_y + t * t * py
+            self._move_abs(int(round(cx)), int(round(cy)))
+            target_t = t_start + i * step_dt
+            rem = target_t - time.perf_counter()
+            if rem > 0.0008:
+                time.sleep(rem)
+
+        # Guarantee exact landing on target pixel
+        self._move_abs(px, py)
+        if hover_settle_s > 0:
+            time.sleep(hover_settle_s)
+        return True
+
+    def _button_flags(self, button: str) -> tuple[int, int]:
+        btn = (button or "left").lower()
+        if btn == "right":
+            return MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
+        if btn == "middle":
+            return MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
+        return MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
+
+    def _check_abort(self) -> Optional[str]:
+        if not self.enabled:
+            return "Actions are paused (Actions OFF)."
+        if is_escape_pressed():
+            self.enabled = False
+            if self._on_kill_switch:
+                self._on_kill_switch()
+            return "Aborted by user (Esc kill switch pressed). Actions paused."
+        return None
+
+    def _notify_visual(self, px: int, py: int, label: str) -> None:
+        if self._on_visual:
+            try:
+                self._on_visual(px, py, label)
+            except Exception:
+                pass
+
+    def _key_event(self, vk: int, key_up: bool = False) -> INPUT:
+        flags = KEYEVENTF_KEYUP if key_up else 0
+        if vk in EXTENDED_VKS:
+            flags |= KEYEVENTF_EXTENDEDKEY
+        return INPUT(
+            type=INPUT_KEYBOARD,
+            ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=0),
+        )
+
+    def _resolve_vk(self, key: str) -> int:
+        k = key.strip().lower()
+        if k in VK_MAP:
+            return VK_MAP[k]
+        if len(k) == 1:
+            res = _user32.VkKeyScanW(ord(k))
+            if res != -1:
+                return res & 0xFF
+        raise ValueError(f"Unknown key: {key!r}")
+
+    def _type_unicode(self, text: str) -> None:
+        pos = self._get_cursor_pos() if text and self._on_visual else None
+        if pos:
+            self._notify_visual(*pos, 'type start')
+        try:
+            self._send_unicode_chars(text)
+        finally:
+            if pos:
+                self._notify_visual(*pos, 'type end')
+
+    def _send_unicode_chars(self, text: str) -> None:
+        import struct
+
+        for ch in text:
+            if ch == "\n":
+                self._tap_vk(VK_MAP["enter"])
+                continue
+            if ch == "\t":
+                self._tap_vk(VK_MAP["tab"])
+                continue
+            raw_u16 = ch.encode("utf-16-le")
+            units = struct.unpack(f"<{len(raw_u16) // 2}H", raw_u16)
+            evs: list[INPUT] = []
+            for unit in units:
+                evs.append(
+                    INPUT(
+                        type=INPUT_KEYBOARD,
+                        ki=KEYBDINPUT(wVk=0, wScan=unit, dwFlags=KEYEVENTF_UNICODE, time=0, dwExtraInfo=0),
+                    )
+                )
+                evs.append(
+                    INPUT(
+                        type=INPUT_KEYBOARD,
+                        ki=KEYBDINPUT(
+                            wVk=0,
+                            wScan=unit,
+                            dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                            time=0,
+                            dwExtraInfo=0,
+                        ),
+                    )
+                )
+            _send_inputs(evs)
+            time.sleep(0.0015)
+
+    def _tap_vk(self, vk: int) -> None:
+        _send_inputs([self._key_event(vk, key_up=False), self._key_event(vk, key_up=True)])
+
+    def tap_key(self, key_name: str) -> None:
+        self._tap_vk(self._resolve_vk(key_name))
+
+    def _run_drag_px(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 240, button: str = "left") -> dict[str, Any]:
+        down_f, up_f = self._button_flags(button)
+        self._notify_visual(x1, y1, "drag start")
+        if not self._move_smooth(x1, y1, hover_settle_s=0.02):
+            return {"status": "aborted", "reason": "Esc pressed moving to drag start"}
+        with self._bypass_overlay_if_hit((x1, y1), (x2, y2)):
+            _send_inputs([INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=down_f))])
+            try:
+                steps = max(12, min(50, duration_ms // 10))
+                step_sleep = (duration_ms / 1000.0) / steps
+                t_start = time.perf_counter()
+                for i in range(1, steps + 1):
+                    if is_escape_pressed():
+                        self.enabled = False
+                        if self._on_kill_switch:
+                            self._on_kill_switch()
+                        return {"status": "aborted", "reason": "Esc pressed mid-drag"}
+                    u = i / steps
+                    t = u * u * (3.0 - 2.0 * u)  # smoothstep easing during drag
+                    cx = int(round(x1 + (x2 - x1) * t))
+                    cy = int(round(y1 + (y2 - y1) * t))
+                    self._move_abs(cx, cy)
+                    rem = (t_start + i * step_sleep) - time.perf_counter()
+                    if rem > 0.0008:
+                        time.sleep(rem)
+                self._move_abs(x2, y2)
+            finally:
+                _send_inputs([INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=up_f))])
+        self._notify_visual(x2, y2, "drag end")
+        return {
+            "status": "ok",
+            "action": "drag",
+            "from": [x1, y1],
+            "to": [x2, y2],
+            "summary": f"Dragged from ({x1}, {y1}) to ({x2}, {y2})",
+        }
+
+    @staticmethod
+    def resolve_scroll_delta(args: dict[str, Any]) -> tuple[int, int, str]:
+        """Resolve `(dy_notches, dx_notches, label)` from flexible model scroll arguments.
+
+        Supports signed `dy`/`dx`, `direction` + `amount` (int or preset), `pixels`, and `unit`.
+        Clamps final deltas to `[-50, 50]` wheel notches.
+        """
+        presets = {
+            "tiny": 2,
+            "small": 3,
+            "bit": 3,
+            "little": 3,
+            "a_little": 3,
+            "medium": 6,
+            "normal": 6,
+            "half": 5,
+            "half_page": 5,
+            "page": 10,
+            "one_page": 10,
+            "large": 12,
+            "far": 14,
+            "full_page": 14,
+            "big": 12,
+        }
+        unit = str(args.get("unit") or "notches").strip().lower()
+        direction = str(args.get("direction") or "").strip().lower()
+        raw_amount = args.get("amount")
+
+        def _parse_mag(val: Any) -> Optional[float]:
+            if val is None or val == "":
+                return None
+            if isinstance(val, (int, float)):
+                return float(val)
+            s = str(val).strip().lower().replace("-", "_").replace(" ", "_")
+            if s in presets:
+                return float(presets[s])
+            try:
+                return float(s)
+            except ValueError:
+                return None
+
+        def _to_notches(val: float, use_unit: str) -> int:
+            if use_unit in ("page", "pages"):
+                return int(round(val * 10.0))
+            if use_unit in ("px", "pixel", "pixels"):
+                if val == 0:
+                    return 0
+                return int(math.copysign(max(1, int(round(abs(val) / 100.0))), val))
+            return int(round(val))
+
+        dy = 0
+        dx = 0
+        if args.get("dy") is not None:
+            dy = _to_notches(float(args["dy"]), unit)
+        if args.get("dx") is not None:
+            dx = _to_notches(float(args["dx"]), unit)
+
+        if dy == 0 and dx == 0 and args.get("pixels") is not None:
+            px_n = _to_notches(float(args["pixels"]), "pixels")
+            if direction == "up":
+                dy = abs(px_n)
+            elif direction == "left":
+                dx = -abs(px_n)
+            elif direction == "right":
+                dx = abs(px_n)
+            else:
+                dy = px_n if direction == "" else -abs(px_n)
+
+        if dy == 0 and dx == 0 and (direction or raw_amount is not None):
+            mag = _parse_mag(raw_amount)
+            is_preset = isinstance(raw_amount, str) and raw_amount.strip().lower().replace("-", "_").replace(" ", "_") in presets
+            n = int(round(mag)) if (mag is not None and is_preset) else (_to_notches(mag, unit) if mag is not None else 6)
+            if direction == "up":
+                dy = abs(n)
+            elif direction == "left":
+                dx = -abs(n)
+            elif direction == "right":
+                dx = abs(n)
+            else:
+                dy = -abs(n)
+
+        dy = max(-50, min(50, int(dy)))
+        dx = max(-50, min(50, int(dx)))
+        lbl = f"dy={dy}, dx={dx}"
+        return dy, dx, lbl
+
+    def _scroll_px(self, px: int, py: int, dy: int, dx: int = 0, smooth: bool = True) -> dict[str, Any]:
+        """Move smoothly to `(px, py)` and scroll `(dy, dx)` wheel notches (smoothly pulsed by default)."""
+        self._notify_visual(px, py, "scroll")
+        if not self._move_smooth(px, py, hover_settle_s=0.02):
+            return {"status": "aborted", "reason": "Esc pressed moving to scroll target"}
+
+        def _send_wheel(step_dy: int, step_dx: int) -> None:
+            evs: list[INPUT] = []
+            if step_dy != 0:
+                evs.append(
+                    INPUT(
+                        type=INPUT_MOUSE,
+                        mi=MOUSEINPUT(
+                            mouseData=ctypes.c_uint32(step_dy * WHEEL_DELTA).value,
+                            dwFlags=MOUSEEVENTF_WHEEL,
+                        ),
+                    )
+                )
+            if step_dx != 0:
+                evs.append(
+                    INPUT(
+                        type=INPUT_MOUSE,
+                        mi=MOUSEINPUT(
+                            mouseData=ctypes.c_uint32(step_dx * WHEEL_DELTA).value,
+                            dwFlags=MOUSEEVENTF_HWHEEL,
+                        ),
+                    )
+                )
+            _send_inputs(evs)
+
+        if not smooth or (abs(dy) <= 3 and abs(dx) <= 3):
+            with self._bypass_overlay_if_hit((px, py)):
+                _send_wheel(dy, dx)
+            steps_sent = 1 if (dy or dx) else 0
+        else:
+            rem_y, rem_x = dy, dx
+            steps_sent = 0
+            chunk_cap = 2 if max(abs(dy), abs(dx)) <= 12 else 3
+            with self._bypass_overlay_if_hit((px, py)):
+                while rem_y != 0 or rem_x != 0:
+                    if is_escape_pressed():
+                        self.enabled = False
+                        if self._on_kill_switch:
+                            self._on_kill_switch()
+                        return {"status": "aborted", "reason": "Esc pressed mid-scroll", "dy_sent": dy - rem_y, "dx_sent": dx - rem_x}
+                    sy = 0 if rem_y == 0 else (min(chunk_cap, rem_y) if rem_y > 0 else max(-chunk_cap, rem_y))
+                    sx = 0 if rem_x == 0 else (min(chunk_cap, rem_x) if rem_x > 0 else max(-chunk_cap, rem_x))
+                    _send_wheel(sy, sx)
+                    rem_y -= sy
+                    rem_x -= sx
+                    steps_sent += 1
+                    if rem_y != 0 or rem_x != 0:
+                        time.sleep(0.016)
+
+        return {
+            "status": "ok",
+            "action": "scroll",
+            "dy": dy,
+            "dx": dx,
+            "smooth": bool(smooth),
+            "steps": steps_sent,
+            "px": px,
+            "py": py,
+            "summary": f"Scrolled dy={dy}, dx={dx} at ({px}, {py})",
+        }
+
+    def _click_px(self, px: int, py: int, button: str, clicks: int, hold_ms: int = 0) -> dict[str, Any]:
+        down_f, up_f = self._button_flags(button)
+        if not self._move_smooth(px, py, hover_settle_s=0.02):
+            return {"status": "aborted", "reason": "Esc pressed moving to click target"}
+        hold_ms = max(0, min(5000, int(hold_ms or 0)))
+        with self._bypass_overlay_if_hit((px, py)) as bypassed:
+            for i in range(clicks):
+                if is_escape_pressed():
+                    return {"status": "aborted"}
+                _send_inputs([INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=down_f))])
+                if hold_ms > 0 and i == clicks - 1:
+                    aborted = self._wait_with_abort(hold_ms)
+                    _send_inputs([INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=up_f))])
+                    if aborted is not None:
+                        return aborted
+                else:
+                    time.sleep(0.012)
+                    _send_inputs([INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=up_f))])
+                if i + 1 < clicks:
+                    time.sleep(0.04)
+        label = f"hold {hold_ms}ms" if hold_ms > 0 else ("click" if clicks == 1 else f"{clicks}x click")
+        self._notify_visual(px, py, label)
+        out = {"status": "ok", "action": "click", "px": px, "py": py, "button": button, "clicks": clicks, "hold_ms": hold_ms}
+        if bypassed:
+            out["overlay_bypassed"] = True
+        return out
+
+    def _resolve_element_or_coords(
+        self,
+        args: dict[str, Any],
+        id_key: str = "element_id",
+        x_key: str = "x",
+        y_key: str = "y",
+    ) -> tuple[int, int, dict[str, Any]]:
+        """Resolve a target from UIA element_id if provided, otherwise from normalized (x, y)."""
+        raw_id = args.get(id_key)
+        if raw_id is not None:
+            eid = int(raw_id)
+            el = self._id_lookup(eid) if self._id_lookup is not None else None
+            if el is None:
+                raise ValueError(f"UIA {id_key}={eid} not found in current snapshot; call observe_ui to refresh")
+            label = (el.name or el.auto_id or f"element #{eid}").strip()
+            expected_name = str(args.get("target_name") or "").strip().lower()
+            if expected_name:
+                actual_name = (el.name or "").strip().lower()
+                actual_auto = (el.auto_id or "").strip().lower()
+                if (
+                    expected_name != actual_name
+                    and expected_name != actual_auto
+                    and expected_name not in actual_name
+                    and actual_name not in expected_name
+                ):
+                    raise ValueError(
+                        f"UIA {id_key}={eid} changed: expected '{args.get('target_name')}', found '{label}'; refresh UIA snapshot"
+                    )
+            return el.cx, el.cy, {"element_id": eid, "clicked": label}
+        if x_key in args and y_key in args and args[x_key] is not None and args[y_key] is not None:
+            return self._resolve_target_px(args[x_key], args[y_key], args.get("target_name"))
+        raise ValueError(f"Provide {id_key} or both {x_key} and {y_key}")
+
+    def _resolve_target_px(
+        self, nx: Any, ny: Any, target_name: Optional[str] = None
+    ) -> tuple[int, int, dict[str, Any]]:
+        raw_px, raw_py = self._norm_to_px(nx, ny)
+        meta: dict[str, Any] = {"raw_px": raw_px, "raw_py": raw_py}
+        if target_name and self._snap_lookup:
+            match = self._snap_lookup(str(target_name), raw_px, raw_py)
+            if match is not None:
+                el, dist, score = match
+                label = (el.name or el.auto_id).strip()
+                meta["snapped_to"] = label
+                meta["clicked"] = label
+                meta["snap_dx"] = el.cx - raw_px
+                meta["snap_dy"] = el.cy - raw_py
+                meta["snap_dist"] = round(dist, 1)
+                meta["snap_score"] = round(score, 2)
+                return el.cx, el.cy, meta
+        if self._point_lookup:
+            at_point = self._point_lookup(raw_px, raw_py)
+            if at_point:
+                meta["clicked"] = at_point
+        return raw_px, raw_py, meta
+
+    def _wait_with_abort(self, ms: int) -> Optional[dict[str, Any]]:
+        """Sleep up to ms milliseconds while polling the Esc kill-switch."""
+        if ms <= 0:
+            return None
+        deadline = time.monotonic() + ms / 1000.0
+        while time.monotonic() < deadline:
+            if is_escape_pressed():
+                self.enabled = False
+                if self._on_kill_switch:
+                    self._on_kill_switch()
+                return {"status": "aborted"}
+            time.sleep(0.05)
+        return None
+
+    def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        err = self._check_abort()
+        if err:
+            return {"status": "blocked", "error": err}
+
+        try:
+            if name == "click":
+                px, py, snap_meta = self._resolve_element_or_coords(args)
+                button = str(args.get("button", "left"))
+                clicks = max(1, min(3, int(args.get("clicks", 1))))
+                hold_ms = max(0, min(5000, int(args.get("hold_ms", 0) or 0)))
+                res = self._click_px(px, py, button, clicks, hold_ms=hold_ms)
+                res.update(snap_meta)
+                if res.get("status") == "ok":
+                    if hold_ms > 0:
+                        verb = f"Pressed and held ({hold_ms}ms)"
+                    else:
+                        verb = "Double-clicked" if clicks == 2 else "Triple-clicked" if clicks == 3 else "Clicked"
+                        if button == "right" and clicks == 1:
+                            verb = "Right-clicked"
+                    target_desc = f"'{snap_meta['clicked']}' " if snap_meta.get("clicked") else ""
+                    res["summary"] = f"{verb} {target_desc}at ({px}, {py})".strip()
+                return res
+
+            if name == "move_mouse":
+                px, py, snap_meta = self._resolve_element_or_coords(args)
+                self._notify_visual(px, py, "move")
+                if not self._move_smooth(px, py, hover_settle_s=0.03):
+                    return {"status": "aborted", "reason": "Esc pressed mid-move"}
+                res = {"status": "ok", "action": "move_mouse", "px": px, "py": py}
+                res.update(snap_meta)
+                target_desc = f"'{snap_meta['clicked']}' " if snap_meta.get("clicked") else ""
+                res["summary"] = f"Moved cursor to {target_desc}at ({px}, {py})".replace("  ", " ")
+                return res
+
+            if name == "drag":
+                x1, y1, _ = self._resolve_element_or_coords(args, id_key="from_element_id", x_key="x1", y_key="y1")
+                x2, y2, _ = self._resolve_element_or_coords(args, id_key="to_element_id", x_key="x2", y_key="y2")
+                duration_ms = max(80, min(2000, int(args.get("duration_ms", 280))))
+                button = str(args.get("button", "left"))
+                return self._run_drag_px(x1, y1, x2, y2, duration_ms=duration_ms, button=button)
+
+            if name == "scroll":
+                if args.get("element_id") is not None or ("x" in args and "y" in args and args["x"] is not None and args["y"] is not None):
+                    px, py, _ = self._resolve_element_or_coords(args)
+                else:
+                    sw, sh = _screen_size()
+                    px, py = sw // 2, sh // 2
+                dy, dx, _ = self.resolve_scroll_delta(args)
+                smooth = bool(args.get("smooth", True))
+                return self._scroll_px(px, py, dy, dx=dx, smooth=smooth)
+
+            if name == "type_text":
+                text = str(args.get("text", ""))
+                press_enter = bool(args.get("press_enter", False))
+                self._type_unicode(text)
+                if press_enter:
+                    time.sleep(0.02)
+                    self._tap_vk(VK_MAP["enter"])
+                preview = text if len(text) <= 40 else text[:37] + "..."
+                enter_note = " + Enter" if press_enter else ""
+                return {
+                    "status": "ok",
+                    "action": "type_text",
+                    "typed": preview,
+                    "length": len(text),
+                    "press_enter": press_enter,
+                    "summary": f"Sent keystrokes '{preview}'{enter_note} (verify in latest frame that target had focus and output appeared)",
+                }
+
+            if name == "click_and_type":
+                px, py, snap_meta = self._resolve_element_or_coords(args)
+                res = self._click_px(px, py, "left", 1)
+                if res.get("status") != "ok":
+                    return res
+                text = str(args.get("text", ""))
+                press_enter = bool(args.get("press_enter", True))
+                time.sleep(0.06)
+                self._type_unicode(text)
+                if press_enter:
+                    time.sleep(0.02)
+                    self._tap_vk(VK_MAP["enter"])
+                res.update(snap_meta)
+                preview = text if len(text) <= 40 else text[:37] + "..."
+                enter_note = " + Enter" if press_enter else ""
+                target_desc = f"'{snap_meta['clicked']}' " if snap_meta.get("clicked") else ""
+                res["typed"] = preview
+                res["press_enter"] = press_enter
+                res["summary"] = f"Clicked {target_desc}at ({px}, {py}) and typed '{preview}'{enter_note}".strip()
+                return res
+
+            if name == "press_key":
+                key_name = str(args["key"])
+                vk = self._resolve_vk(key_name)
+                self._tap_vk(vk)
+                return {
+                    "status": "ok",
+                    "action": "press_key",
+                    "key": key_name,
+                    "summary": f"Sent key '{key_name}' (verify effect in latest frame)",
+                }
+
+            if name == "hotkey":
+                keys = [str(k) for k in args.get("keys", [])]
+                vks = [self._resolve_vk(k) for k in keys]
+                if not vks:
+                    return {"status": "error", "error": "No keys provided."}
+                pressed: list[int] = []
+                try:
+                    for vk in vks:
+                        _send_inputs([self._key_event(vk, key_up=False)])
+                        pressed.append(vk)
+                        time.sleep(0.015)
+                finally:
+                    for vk in reversed(pressed):
+                        _send_inputs([self._key_event(vk, key_up=True)])
+                        time.sleep(0.01)
+                return {
+                    "status": "ok",
+                    "action": "hotkey",
+                    "keys": keys,
+                    "summary": f"Sent hotkey {'+'.join(keys)} (verify effect in latest frame)",
+                }
+
+            if name == "wait":
+                ms = max(50, min(4000, int(args.get("ms", 500))))
+                aborted = self._wait_with_abort(ms)
+                if aborted is not None:
+                    return aborted
+                return {
+                    "status": "ok",
+                    "action": "wait",
+                    "ms": ms,
+                    "summary": f"Waited {ms}ms",
+                }
+
+            if name == "run_steps":
+                return self._execute_run_steps(args)
+
+            if name == "observe_ui":
+                return {
+                    "status": "ok",
+                    "action": "observe_ui",
+                    "summary": "Refreshed active window UIA elements list",
+                }
+
+            if name == "req_frame":
+                wait_ms = max(0, min(4000, int(args.get("wait_ms", 0) or 0)))
+                aborted = self._wait_with_abort(wait_ms)
+                if aborted is not None:
+                    return aborted
+                return {
+                    "status": "ok",
+                    "action": "req_frame",
+                    "wait_ms": wait_ms,
+                    "summary": "Captured latest screen frame"
+                    if wait_ms == 0
+                    else f"Waited {wait_ms}ms and captured latest screen frame",
+                }
+
+            if name == "finish_task":
+                claimed = str(args.get("summary", "")).strip()
+                return {
+                    "status": "ok",
+                    "action": "finish_task",
+                    "claimed_summary": claimed,
+                    "task_finished": False,
+                    "summary": claimed or "Pending visual completion verification",
+                }
+
+            if name == "act_on_ui":
+                return self._execute_act_on_ui(args)
+
+            if self._toolbox is not None and hasattr(self._toolbox, name):
+                method = getattr(self._toolbox, name)
+                return method(**args)
+
+            return {"status": "error", "error": f"Unknown tool: {name}"}
+        except Exception as exc:
+            return {"status": "error", "error": str(exc)}
+
+    def _execute_run_steps(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Run up to 20 sequential desktop steps in one tool call, stopping on abort/error."""
+        raw_steps = args.get("steps")
+        if not isinstance(raw_steps, list) or not raw_steps:
+            return {"status": "error", "action": "run_steps", "error": "Provide a non-empty 'steps' array."}
+        if len(raw_steps) > 20:
+            raw_steps = raw_steps[:20]
+
+        disallowed = {"run_steps", "finish_task", "req_frame"}
+        step_results: list[dict[str, Any]] = []
+        summaries: list[str] = []
+
+        for idx, raw_step in enumerate(raw_steps, 1):
+            if not isinstance(raw_step, dict):
+                return {
+                    "status": "error",
+                    "action": "run_steps",
+                    "completed_steps": idx - 1,
+                    "step_results": step_results,
+                    "error": f"Step {idx} must be an object.",
+                }
+            step_action = str(
+                raw_step.get("action") or raw_step.get("name") or raw_step.get("tool") or ""
+            ).strip()
+            if not step_action:
+                return {
+                    "status": "error",
+                    "action": "run_steps",
+                    "completed_steps": idx - 1,
+                    "step_results": step_results,
+                    "error": f"Step {idx} is missing 'action'.",
+                }
+            if step_action in disallowed:
+                return {
+                    "status": "error",
+                    "action": "run_steps",
+                    "completed_steps": idx - 1,
+                    "step_results": step_results,
+                    "error": f"Step {idx}: '{step_action}' cannot be nested inside run_steps.",
+                }
+            step_args = {k: v for k, v in raw_step.items() if k not in ("action", "name", "tool")}
+            res = self.execute(step_action, step_args)
+            step_results.append({"step": idx, "action": step_action, **res})
+            if res.get("summary"):
+                summaries.append(str(res["summary"]))
+            if res.get("status") in ("aborted", "blocked", "error"):
+                return {
+                    "status": res["status"],
+                    "action": "run_steps",
+                    "completed_steps": idx - 1,
+                    "failed_step": idx,
+                    "step_results": step_results,
+                    "error": res.get("error") or res.get("reason") or f"Step {idx} stopped ({res['status']})",
+                    "summary": " -> ".join(summaries) if summaries else f"Stopped at step {idx}",
+                }
+
+        return {
+            "status": "ok",
+            "action": "run_steps",
+            "completed_steps": len(step_results),
+            "step_results": step_results,
+            "summary": f"Ran {len(step_results)} steps: " + (" -> ".join(summaries) if summaries else "ok"),
+        }
+
+    def _execute_act_on_ui(self, args: dict[str, Any]) -> dict[str, Any]:
+        instruction = str(args.get("instruction", "")).strip()
+        action = str(args.get("action", "left_click") or "left_click").strip().lower()
+        ui_element = str(args.get("ui_element", "") or "").strip()
+
+        px: Optional[int] = None
+        py: Optional[int] = None
+        grounded_via = ""
+        matched_label = ""
+
+        # Tier 1: Fast local UIA lookup (<50ms) when an exact native UI control name is provided
+        if ui_element and self._name_lookup and action in ("left_click", "right_click", "double_click", "mouse_move", "click_and_type"):
+            match = self._name_lookup(ui_element)
+            if match is not None:
+                el, score = match
+                px, py = el.cx, el.cy
+                matched_label = (el.name or el.auto_id).strip()
+                grounded_via = f"uia({score:.2f})"
+
+        # Tier 2: Qwen 4 35B fast visual grounding
+        coords: dict[str, Any] = {}
+        if px is None or py is None or action == "drag":
+            if self._ground_lookup is None:
+                return {"status": "error", "action": "act_on_ui", "error": "Visual grounder unavailable (check NVIDIA_API_KEY)"}
+            coords = self._ground_lookup(instruction, action)
+            if coords.get("error"):
+                return {"status": "error", "action": "act_on_ui", "error": coords["error"]}
+            px, py = self._norm_to_px(coords["x"], coords["y"])
+            grounded_via = f"qwen4({coords.get('latency_ms', 0)}ms)"
+
+        if action == "drag":
+            if "x2" not in coords or "y2" not in coords:
+                return {"status": "error", "action": "act_on_ui", "error": "Grounder did not return drag target (x2, y2)"}
+            x2, y2 = self._norm_to_px(coords["x2"], coords["y2"])
+            res = self._run_drag_px(px, py, x2, y2)
+            res["grounded_via"] = grounded_via
+            return res
+
+        if action == "move_mouse":
+            self._notify_visual(px, py, "move")
+            if not self._move_smooth(px, py, hover_settle_s=0.03):
+                return {"status": "aborted", "reason": "Esc pressed mid-move"}
+            return {
+                "status": "ok",
+                "action": "act_on_ui",
+                "grounded_via": grounded_via,
+                "px": px,
+                "py": py,
+                "summary": f"Moved to {matched_label or instruction} at ({px}, {py}) via {grounded_via}",
+            }
+
+        if action == "scroll":
+            dy, dx, _ = self.resolve_scroll_delta(args)
+            smooth = bool(args.get("smooth", True))
+            res = self._scroll_px(px, py, dy, dx=dx, smooth=smooth)
+            res["action"] = "act_on_ui"
+            res["grounded_via"] = grounded_via
+            res["summary"] = f"Scrolled dy={dy}, dx={dx} at ({px}, {py}) via {grounded_via}"
+            return res
+
+        btn = "right" if action == "right_click" else "left"
+        clicks = 2 if action == "double_click" else 1
+        res = self._click_px(px, py, btn, clicks)
+        res["grounded_via"] = grounded_via
+        if matched_label:
+            res["clicked"] = matched_label
+        if res.get("status") == "ok" and action == "click_and_type":
+            text = str(args.get("text", ""))
+            press_enter = bool(args.get("press_enter", False))
+            time.sleep(0.08)
+            self._type_unicode(text)
+            if press_enter:
+                time.sleep(0.03)
+                self._tap_vk(VK_MAP["enter"])
+            res["typed"] = text[:40]
+            res["summary"] = f"Clicked ({px}, {py}) via {grounded_via} and typed '{text[:30]}'"
+        elif res.get("status") == "ok":
+            res["summary"] = f"Clicked {matched_label or 'target'} at ({px}, {py}) via {grounded_via}"
+        return res

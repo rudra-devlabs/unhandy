@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>free-drive — Session Viewer</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" width="22" height="22" fill="none" aria-hidden="true">
+        <rect x="2" y="2" width="20" height="20" rx="5" stroke="#38BDF8" stroke-width="1.8" fill="#0E1B2E"/>
+        <path d="M6 12H18" stroke="#38BDF8" stroke-width="2" stroke-linecap="round"/>
+        <circle cx="9" cy="12" r="2.6" fill="#0E1B2E" stroke="#22C55E" stroke-width="2"/>
+        <circle cx="15" cy="12" r="2.6" fill="#0E1B2E" stroke="#F59E0B" stroke-width="2"/>
+      </svg>
+      <span class="brand-name">free-drive</span>
+      <label class="sr-only" for="session-select">Session</label>
+      <div class="select-wrap">
+        <select id="session-select" class="session-select" aria-label="Select recorded session"></select>
+        <svg class="select-chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+          <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+    </div>
+
+    <div class="topbar-legend" aria-label="Channel legend">
+      <span class="legend-item"><i class="dot dot-user"></i>User</span>
+      <span class="legend-item"><i class="dot dot-ai"></i>AI Voice</span>
+      <span class="legend-item"><i class="dot dot-ok"></i>Tool OK</span>
+      <span class="legend-item"><i class="dot dot-snap"></i>UIA Snap</span>
+      <span class="legend-item"><i class="dot dot-err"></i>Alert</span>
+    </div>
+
+    <div class="topbar-metrics">
+      <div class="metric"><span class="metric-label">Frames</span><span id="stat-frames" class="metric-val">--</span></div>
+      <div class="metric"><span class="metric-label">Turns</span><span id="stat-msgs" class="metric-val">--</span></div>
+      <div class="metric"><span class="metric-label">Tools</span><span id="stat-tools" class="metric-val">--</span></div>
+      <div class="metric"><span class="metric-label">Snaps</span><span id="stat-snaps" class="metric-val">--</span></div>
+      <div class="metric"><span class="metric-label">Peak Tokens</span><span id="stat-tokens" class="metric-val">--</span></div>
+      <button id="autofollow-btn" class="toggle-chip is-on" type="button" aria-pressed="true" title="Auto-scroll streams with video playback">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+          <path d="M8 2.5v11M4.5 10L8 13.5 11.5 10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Follow</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Column: Video & Speed Controller -->
+    <section class="video-pane" aria-label="Session Video Replay">
+      <div class="hud-bar">
+        <div class="hud-left">
+          <span class="hud-pill" id="hud-frame">FRAME #--</span>
+          <span class="hud-meta" id="hud-logtime">LOG +0.000s</span>
+          <span class="hud-meta" id="hud-tokens">TOKENS --</span>
+        </div>
+        <div class="hud-right">
+          <span class="hud-action" id="hud-action">Ready</span>
+          <button id="reticle-btn" class="hud-toggle is-on" type="button" aria-pressed="true" title="Show click coordinate target on video">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <span>Target</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="video-stage" id="video-stage">
+        <div class="video-box" id="video-box">
+          <video id="session-video" preload="metadata" playsinline></video>
+          <div id="reticle-layer" class="reticle-layer" aria-hidden="true"></div>
+          <div id="video-empty" class="empty-stage hidden">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" aria-hidden="true">
+              <rect x="3" y="5" width="18" height="14" rx="2" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M9 10l6 4M15 10l-6 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+            <p id="video-empty-text">No stream.mp4 recorded for this session.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="transport-deck">
+        <div class="scrub-wrap">
+          <div id="scrub-track" class="scrub-track" role="slider" tabindex="0" aria-label="Video timeline scrubber" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div class="scrub-fill" id="scrub-fill"></div>
+            <div class="scrub-markers" id="scrub-markers"></div>
+            <div class="scrub-thumb" id="scrub-thumb"></div>
+          </div>
+          <div id="scrub-tooltip" class="scrub-tooltip hidden"></div>
+        </div>
+
+        <div class="controls-row">
+          <div class="transport-buttons">
+            <button id="play-btn" class="btn-primary" type="button" title="Play / Pause (Space)">
+              <svg id="play-icon" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
+                <path d="M4.5 2.8a.6.6 0 0 1 .9-.52l8.2 5.2a.6.6 0 0 1 0 1.04l-8.2 5.2a.6.6 0 0 1-.9-.52V2.8z"/>
+              </svg>
+              <svg id="pause-icon" class="hidden" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
+                <rect x="3.5" y="2.5" width="3.2" height="11" rx="0.8"/>
+                <rect x="9.3" y="2.5" width="3.2" height="11" rx="0.8"/>
+              </svg>
+              <span id="play-label">Play</span>
+            </button>
+            <button id="step-back-btn" class="btn-icon" type="button" title="Jump back 5 seconds (Left arrow)">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                <path d="M7.5 3.5L3 8l4.5 4.5M13 3.5L8.5 8 13 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>-5s</span>
+            </button>
+            <button id="step-fwd-btn" class="btn-icon" type="button" title="Jump forward 5 seconds (Right arrow)">
+              <span>+5s</span>
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                <path d="M8.5 3.5L13 8l-4.5 4.5M3 3.5L7.5 8 3 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <div class="time-readout" id="time-readout">00:00.00 / 00:00.00</div>
+          </div>
+
+          <div class="speed-control" role="group" aria-label="Playback speed">
+            <span class="speed-label">Speed</span>
+            <div class="speed-pills" id="speed-pills">
+              <button class="speed-pill" type="button" data-speed="0.25">0.25x</button>
+              <button class="speed-pill" type="button" data-speed="0.5">0.5x</button>
+              <button class="speed-pill is-active" type="button" data-speed="1">1x</button>
+              <button class="speed-pill" type="button" data-speed="1.5">1.5x</button>
+              <button class="speed-pill" type="button" data-speed="2">2x</button>
+              <button class="speed-pill" type="button" data-speed="4">4x</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: Half Live Messages, Half Agent Tool Calls -->
+    <section class="streams-pane" aria-label="Synchronized Agent Telemetry">
+      <div class="stream-col" id="messages-col">
+        <div class="col-header">
+          <div class="col-title-group">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
+              <path d="M2.5 3.5h11v7.5h-5L5 13.5v-2.5H2.5V3.5z" stroke="#38BDF8" stroke-width="1.5" stroke-linejoin="round"/>
+            </svg>
+            <h2>Live Messages</h2>
+            <span class="count-badge" id="messages-count">0</span>
+          </div>
+          <div class="filter-pills" data-filter-group="messages">
+            <button class="filter-pill is-active" type="button" data-filter="all">All</button>
+            <button class="filter-pill" type="button" data-filter="user">User</button>
+            <button class="filter-pill" type="button" data-filter="ai">AI</button>
+            <button class="filter-pill" type="button" data-filter="system">Alerts</button>
+          </div>
+        </div>
+        <div class="stream-list" id="messages-list"></div>
+      </div>
+
+      <div class="stream-col" id="tools-col">
+        <div class="col-header">
+          <div class="col-title-group">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
+              <path d="M10.5 2.5a3.5 3.5 0 0 0-4.2 4.6L2.7 10.7a1.2 1.2 0 0 0 1.7 1.7l3.6-3.6a3.5 3.5 0 0 0 4.6-4.2l-1.9 1.9-1.8-.4-.4-1.8 1.9-1.8z" stroke="#22C55E" stroke-width="1.4" stroke-linejoin="round"/>
+            </svg>
+            <h2>Agent Tool Calls</h2>
+            <span class="count-badge" id="tools-count">0</span>
+          </div>
+          <div class="filter-pills" data-filter-group="tools">
+            <button class="filter-pill is-active" type="button" data-filter="all">All</button>
+            <button class="filter-pill" type="button" data-filter="snapped">Snapped</button>
+            <button class="filter-pill" type="button" data-filter="error">Errors</button>
+          </div>
+        </div>
+        <div class="stream-list" id="tools-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
