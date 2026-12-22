@@ -19,6 +19,7 @@ TRANSCRIBE_WS_BASE = (
 )
 
 DEFAULT_TRANSCRIBE_VOCAB: tuple[str, ...] = (
+    "Unhandy",
     "Antigravity",
     "OpenSkydive",
     "Brave",
@@ -75,8 +76,31 @@ def is_filler_utterance(text: str) -> bool:
     return False
 
 
+_QUOTA_ERROR_TOKENS: tuple[str, ...] = (
+    "exceeded your current quota",
+    "you exceeded",
+    "quota",
+    "resource_exhausted",
+    "resource exhausted",
+    "daily limit",
+    "limit exceeded",
+    "rate limit",
+    "check your plan and billing",
+    "billing details",
+    "429",
+)
+
+
+def is_quota_exhausted_error(exc: BaseException | str) -> bool:
+    """Return True only when a transcribe failure indicates quota/rate-limit exhaustion."""
+    low = str(exc or "").strip().lower()
+    if not low:
+        return False
+    return any(tok in low for tok in _QUOTA_ERROR_TOKENS)
+
+
 class GeminiLiveTranscriber:
-    """Streams mic PCM audio to models/gemini-3.5-transcribe-live and forwards transcripts."""
+    """Streams mic PCM audio to a dedicated Gemini Live transcribe model and forwards transcripts."""
 
     def __init__(
         self,
@@ -84,6 +108,7 @@ class GeminiLiveTranscriber:
         on_final: Callable[[str], None],
         on_interim: Optional[Callable[[str], None]] = None,
         on_event: Optional[Callable[[str, str], None]] = None,
+        on_quota_exhausted: Optional[Callable[[str], None]] = None,
         logger: Optional[SessionLogger] = None,
         echo_guard: Optional[Callable[[], bool]] = None,
     ) -> None:
@@ -91,19 +116,26 @@ class GeminiLiveTranscriber:
         self._on_final = on_final
         self._on_interim = on_interim
         self._on_event = on_event
+        self._on_quota_exhausted = on_quota_exhausted
         self._logger = logger
         self._echo_guard = echo_guard
 
         self._active = False
         self._mic_muted = True
+        self._quota_exhausted = False
+        self._consecutive_errors = 0
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._mic_queue: Optional[asyncio.Queue[bytes]] = None
 
     @property
+    def quota_exhausted(self) -> bool:
+        return self._quota_exhausted
+
+    @property
     def is_listening(self) -> bool:
-        return self._active and not self._mic_muted
+        return self._active and not self._mic_muted and not self._quota_exhausted
 
     def _emit(self, kind: str, payload: str = "") -> None:
         if self._logger is not None:
@@ -114,17 +146,17 @@ class GeminiLiveTranscriber:
             self._on_event(kind, payload)
 
     def set_backend_active(self, active: bool) -> None:
-        """Enable or disable this transcriber (only active while NIM backend is selected)."""
-        self._active = bool(active)
+        """Enable or disable this transcriber (stays off once quota is exhausted)."""
+        self._active = bool(active) and not self._quota_exhausted
         self._sync_runner()
 
     def set_mic_muted(self, muted: bool) -> None:
-        """Mute or unmute microphone streaming to gemini-transcribe-live-1."""
+        """Mute or unmute microphone streaming to the dedicated Gemini transcribe model."""
         self._mic_muted = bool(muted)
         self._sync_runner()
 
     def _sync_runner(self) -> None:
-        should_run = self._active and not self._mic_muted
+        should_run = self._active and not self._mic_muted and not self._quota_exhausted
         if should_run:
             self._start_worker()
         else:
@@ -215,16 +247,39 @@ class GeminiLiveTranscriber:
         )
         try:
             mic_stream.start()
-            while not self._stop_event.is_set() and self._active and not self._mic_muted:
+            while not self._stop_event.is_set() and self._active and not self._mic_muted and not self._quota_exhausted:
                 try:
                     await self._run_session()
+                    self._consecutive_errors = 0
                 except asyncio.CancelledError:
                     break
                 except Exception as exc:
                     if self._stop_event.is_set():
                         break
-                    self._emit("error", f"Transcribe reconnecting: {exc}")
-                    await asyncio.sleep(1.0)
+                    if is_quota_exhausted_error(exc):
+                        self._quota_exhausted = True
+                        self._active = False
+                        self._mic_muted = True
+                        reason = str(exc).strip()
+                        if self._logger is not None:
+                            self._logger.log("TRANSCRIBE_QUOTA_EXHAUSTED", reason)
+                        self._emit("status", "quota_exhausted")
+                        if self._on_quota_exhausted is not None:
+                            try:
+                                self._on_quota_exhausted(reason)
+                            except Exception:
+                                pass
+                        break
+                    self._consecutive_errors += 1
+                    if self._logger is not None:
+                        self._logger.log(
+                            "TRANSCRIBE_RECONNECT",
+                            f"attempt={self._consecutive_errors} {exc}",
+                        )
+                    if self._consecutive_errors >= 3:
+                        self._emit("error", "Transcribe reconnecting — checking connection...")
+                    delay_s = 0.6 if self._consecutive_errors == 1 else min(4.0, 0.8 * self._consecutive_errors)
+                    await asyncio.sleep(delay_s)
         finally:
             try:
                 mic_stream.stop()
@@ -270,6 +325,7 @@ class GeminiLiveTranscriber:
                     except asyncio.QueueEmpty:
                         break
 
+            self._consecutive_errors = 0
             self._emit("status", "listening")
             send_task = asyncio.create_task(self._send_mic_loop(ws))
             recv_task = asyncio.create_task(self._recv_loop(ws))

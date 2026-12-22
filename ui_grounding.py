@@ -391,8 +391,20 @@ class UIAScanner:
                 except Exception:
                     continue
 
-                cx = max(0, min(sw - 1, (rect.left + rect.right) // 2))
-                cy = max(0, min(sh - 1, (rect.top + rect.bottom) // 2))
+                vis_left = max(0, int(rect.left))
+                vis_top = max(0, int(rect.top))
+                vis_right = min(sw - 1, int(rect.right))
+                vis_bottom = min(sh - 1, int(rect.bottom))
+                vis_w = vis_right - vis_left
+                vis_h = vis_bottom - vis_top
+                # Ignore elements scrolled almost entirely off-screen so cx/cy never clamps to y=0 / x=0.
+                if vis_w < 12 or vis_h < 12 or (vis_w * vis_h) < 200:
+                    continue
+                if vis_h < min(20, max(12, int(h_box * 0.25))) or vis_w < min(20, max(12, int(w * 0.25))):
+                    continue
+
+                cx = (vis_left + vis_right) // 2
+                cy = (vis_top + vis_bottom) // 2
                 dedup_key = (cx // 14, cy // 14, name[:24])
                 if dedup_key in seen:
                     continue
@@ -401,7 +413,7 @@ class UIAScanner:
                 # Prioritize popup menus first, then top bars/taskbar, then main body
                 if h != fg_hwnd and h != tray_hwnd:
                     priority = 0
-                elif h == tray_hwnd or rect.top < 140:
+                elif h == tray_hwnd or vis_top < 140:
                     priority = 1
                 else:
                     priority = 2
@@ -412,10 +424,10 @@ class UIAScanner:
                             id=0,
                             name=name,
                             auto_id=auto_id,
-                            left=max(0, int(rect.left)),
-                            top=max(0, int(rect.top)),
-                            right=min(sw - 1, int(rect.right)),
-                            bottom=min(sh - 1, int(rect.bottom)),
+                            left=vis_left,
+                            top=vis_top,
+                            right=vis_right,
+                            bottom=vis_bottom,
                             cx=cx,
                             cy=cy,
                             control_type=ctype,

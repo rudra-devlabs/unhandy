@@ -3,6 +3,7 @@ from ctypes import wintypes
 import glob
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -1147,10 +1148,33 @@ class DesktopToolbox:
             "summary": f"Found {len(matches)} matches for '{pat}' in {root.name}{note}",
         }
 
+    @staticmethod
+    def _unwrap_nested_powershell(cmd: str) -> str:
+        """Strip redundant outer `powershell -Command "..."` so inner `$vars` aren't expanded twice."""
+        m = re.match(
+            r'^(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+'
+            r'(?:-(?:NoProfile|NonInteractive|NoLogo|Sta|Mta)\s+|-(?:ExecutionPolicy|WindowStyle)\s+\S+\s+)*'
+            r'-(?:Command|c)\s+(.+)$',
+            cmd,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        if not m:
+            return cmd
+        inner = m.group(1).strip()
+        if len(inner) >= 2 and inner[0] == '"' and inner[-1] == '"':
+            body = inner[1:-1]
+            # Unescape \" -> " while leaving normal Windows paths like C:\Users\... untouched.
+            body = body.replace('\\"', '"').replace('`"', '"')
+            return body.strip()
+        if len(inner) >= 2 and inner[0] == "'" and inner[-1] == "'":
+            return inner[1:-1].replace("''", "'").strip()
+        return inner
+
     def run_command(self, command: str, cwd: str = ".", timeout_sec: int = 15) -> dict[str, Any]:
         cmd = str(command or "").strip()
         if not cmd:
             return {"status": "error", "action": "run_command", "error": "command is required"}
+        cmd = self._unwrap_nested_powershell(cmd)
         workdir = self._resolve_path(cwd)
         if not workdir.is_dir():
             workdir = self._workspace

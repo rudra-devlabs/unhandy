@@ -25,6 +25,7 @@ from actions import (
     normalize_thinking_level,
 )
 from decision_verifier import DecisionVerifier
+from memory_store import get_memory_store
 from session_logger import SessionLogger
 from ui_grounding import UIAScanner, _get_target_hwnd, annotate_frame
 
@@ -49,8 +50,9 @@ SYSTEM_INSTRUCTION = (
     "(full exact names sometimes do not match) -> wait(200) -> press_key('enter'). Chain this in ONE run_steps(steps=[...]) call.\n"
     "- Websites & Searches (STRICT): ALWAYS open URLs and web searches inside an ALREADY-OPENED browser window (if any is open) via `open_url(url)` — it automatically opens in and focuses the open browser. Do NOT open a new browser window unless the user EXPLICITLY asks for a new window. Only when explicitly asked to open a NEW browser window: tap Windows Search -> search the browser name -> press Enter to open it. When unsure of an exact URL, search as a query first, then open from results (scroll down if needed).\n"
     "- Loading Pages (ALL WEBSITES — STRICT): If ANY website appears blank, dark, half-rendered, or shows a loading skeleton/spinner after navigating (for example, the URL/search box already matches what you opened, but content has not loaded yet), call `req_frame(wait_ms=2500)` and wait calmly. Do NOT press F5/refresh, do NOT click random empty areas, and do NOT click the address bar to re-type or re-open the URL (typing into the address bar can trigger browser autocomplete to the wrong history page). After any page navigation or tab switch, do NOT reuse stale UIA `element_id`s from before the navigation.\n"
-    "- Windows & Browser Tabs: use list_windows(), focus_window(title_query, hwnd?), window_control(action='minimize'|'maximize'|'restore'|'close'|'focus', title_query?, hwnd?), list_tabs(window_query?, hwnd?), and close_tab(window_query?, tab_numbers=[...], hwnd?).\n"
+    "- Windows & Browser Tabs: use list_windows(), focus_window(title_query, hwnd?), window_control(action='minimize'|'maximize'|'restore'|'close'|'focus', title_query?, hwnd?), list_tabs(window_query?, hwnd?), and close_tab(window_query?, tab_numbers=[...], hwnd?). After closing a tab, call list_tabs() before closing another by index.\n"
     "- Files/Shell/System: use list_dir, read_file, write_file, search_files, run_command, clipboard, media_control directly instead of Explorer/terminal UI! "
+    "run_command already executes inside PowerShell — pass PowerShell statements directly (never wrap in `powershell -Command \"...\"`). "
     "For write_file, ALWAYS pass a full absolute path (e.g. 'C:\\Users\\...\\Documents\\...' or '~/Desktop/...') — never a bare relative path (which would miss open folders like VS Code). "
     "Ask before destructive deletions/commands.\n"
     "- GUI interactions: Prefer UIA `element_id` from `[id] type 'label' @(nx,ny)` when present, or use YOUR OWN visual coordinates via `click(x, y)` (normalized 0-1000) directly after calling `req_frame()` — your own visual grounding is fast and accurate. On YouTube search results, skip sponsored/ad banners and click the actual video title or thumbnail.\n"
@@ -61,7 +63,14 @@ SYSTEM_INSTRUCTION = (
     "1. INSPECT AFTER ACTING: Check the updated UIA elements list (or requested frame) after each action/chain before the next step, and wait(...) if still loading.\n"
     "2. SELF-CORRECT MISTAKES FIRST: Fix wrong apps, unfocused inputs, or missed clicks before continuing.\n"
     "3. MANDATORY finish_task() GATE: Call finish_task(summary=...) before ending a task. If task_finished=false, keep working. "
-    "When task_finished=true on a command (not a question), end your turn SILENTLY with zero text."
+    "When task_finished=true on a command (not a question), end your turn SILENTLY with zero text.\n"
+    "MEMORY ('GROWS WITH YOU'):\n"
+    "- Whenever the user teaches you how to do something you did not know or corrects your approach, save it with write_memory(category, note): "
+    "use category='General' for universal workflow preferences (e.g. 'Use GUI to set wallpaper') and personal facts (birthday, pet's name, habits); "
+    "use the app or website name (e.g. 'YouTube', 'VS Code', 'GitHub') for app/site-specific shortcuts or steps (e.g. 'Press Shift+. to speed up YouTube video').\n"
+    "- Existing app/site categories are listed in [Saved Memory Categories: ...]. Relevant ones are auto-injected. "
+    "Only call get_memory(category) if the user's task involves a listed category that was not already injected — NEVER call get_memory() for unlisted categories.\n"
+    "- Use delete_memory(category, note_match) when the user asks to forget or replace a saved note (use note_match='*' only to wipe an entire category)."
 )
 
 
@@ -406,11 +415,14 @@ class GeminiLiveEngine:
         self._task_seq: int = 0
         self._task_had_tools: bool = False
         self._task_finished: bool = False
+        self._finish_sent_for_task: bool = False
         self._verify_nudges: int = 0
         self._verify_in_flight: bool = False
         self._recent_action_summaries: list[str] = []
         self._session_turns: list[dict[str, Any]] = []
         self._last_uia_text: str = ""
+        self._memory_store = get_memory_store()
+        self._last_synced_general_rev: int = -1
         self._turn_t0: Optional[float] = None
         self._turn_first_ms: Optional[float] = None
 
@@ -466,6 +478,10 @@ class GeminiLiveEngine:
         self._cfg.speaker_muted = bool(muted)
         if muted:
             self._audio_out.clear()
+
+    def is_speaking(self, grace_s: float = 0.55) -> bool:
+        """Return True while Gemini Live TTS audio is playing or within echo grace window."""
+        return (not self._cfg.speaker_muted) and self._audio_out.is_playing(grace_s=grace_s)
 
     def _apply_mic_state(self, muted: bool) -> None:
         if self._mic_stream is not None:
@@ -659,6 +675,7 @@ class GeminiLiveEngine:
         self._task_seq += 1
         self._task_had_tools = False
         self._task_finished = False
+        self._finish_sent_for_task = False
         self._verify_nudges = 0
         self._recent_action_summaries.clear()
         self._tel(type="state", active_goal=task_text[:120])
@@ -814,6 +831,10 @@ class GeminiLiveEngine:
             if level != "MINIMAL":
                 thinking_cfg["includeThoughts"] = True
 
+            gen_block = self._memory_store.format_system_general_block()
+            self._last_synced_general_rev = self._memory_store.general_revision
+            sys_prompt = f"{SYSTEM_INSTRUCTION}\n\n{gen_block}" if gen_block else SYSTEM_INSTRUCTION
+
             setup_block: dict = {
                 "model": self._cfg.model,
                 "generationConfig": {
@@ -825,7 +846,7 @@ class GeminiLiveEngine:
                         }
                     },
                 },
-                "systemInstruction": {"parts": [{"text": SYSTEM_INSTRUCTION}]},
+                "systemInstruction": {"parts": [{"text": sys_prompt}]},
                 "inputAudioTranscription": {},
                 "outputAudioTranscription": {},
                 "contextWindowCompression": {"triggerTokens": 48000, "slidingWindow": {"targetTokens": 32000}},
@@ -1023,7 +1044,20 @@ class GeminiLiveEngine:
                     await self._send_frame(ws, loop, reason="pre_text", always_capture=True)
 
             mem_snap = self._build_memory_snapshot(include_active=False)
-            mem_prefix = f"{mem_snap}\n\n" if mem_snap else ""
+            win_ctx = f"{win_title} {win_proc}".strip()
+            need_gen_sync = self._memory_store.general_revision != self._last_synced_general_rev
+            long_mem_ctx = self._memory_store.format_turn_memory_context(
+                query=text,
+                active_window=win_ctx,
+                include_general=need_gen_sync,
+            )
+            if need_gen_sync:
+                self._last_synced_general_rev = self._memory_store.general_revision
+            if long_mem_ctx and self._logger is not None and "[Memory — " in long_mem_ctx:
+                matched_lines = [ln for ln in long_mem_ctx.splitlines() if ln.startswith("[Memory — ")]
+                self._logger.log("MEMORY_INJECT", ", ".join(matched_lines))
+            prefix_blocks = [b for b in (long_mem_ctx, mem_snap) if b]
+            mem_prefix = ("\n\n".join(prefix_blocks) + "\n\n") if prefix_blocks else ""
             parts: list[dict[str, Any]] = []
             if b64_img:
                 parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64_img}})
@@ -1378,6 +1412,23 @@ class GeminiLiveEngine:
                     )
                     continue
 
+                if name == "finish_task" and self._finish_sent_for_task:
+                    responses.append(
+                        {
+                            "id": cid,
+                            "name": name,
+                            "response": {
+                                "status": "ok",
+                                "action": "finish_task",
+                                "task_finished": True,
+                                "summary": "Task already finished — stop calling finish_task and end your turn silently.",
+                            },
+                        }
+                    )
+                    if self._logger is not None:
+                        self._logger.log("FINISH_TASK_DEDUP", "Skipped duplicate finish_task after completion")
+                    continue
+
                 if name in ("type_text", "press_key", "hotkey"):
                     await asyncio.to_thread(_ensure_non_overlay_focus, self._overlay_hwnd)
 
@@ -1438,7 +1489,7 @@ class GeminiLiveEngine:
                     settle_s = 0.28
                 elif "scroll" in executed_names:
                     settle_s = 0.16
-                elif executed_names == {"req_frame"}:
+                elif executed_names == {"req_frame"} or executed_names.issubset({"write_memory", "get_memory", "delete_memory"}):
                     settle_s = 0.0
                 else:
                     settle_s = 0.05
@@ -1482,9 +1533,10 @@ class GeminiLiveEngine:
                             f"active window: '{a_title}'{proc_tag}"
                         )
 
-                    if executed_names - {"req_frame", "finish_task"}:
+                    if executed_names - {"req_frame", "finish_task", "write_memory", "get_memory", "delete_memory"}:
                         self._task_had_tools = True
                         self._task_finished = False
+                        self._finish_sent_for_task = False
                         for r in responses:
                             s = r["response"].get("summary")
                             if s:
@@ -1567,6 +1619,7 @@ class GeminiLiveEngine:
                             last_res["verifier"] = "gemini-decision-2"
                             if dec.task_finished:
                                 self._task_finished = True
+                                self._finish_sent_for_task = True
                                 self._emit("decision_check", f"PASS {dec.completed_prob:.2f}")
                                 if _looks_like_question(self._active_user_task):
                                     last_res["summary"] = (
@@ -1596,7 +1649,20 @@ class GeminiLiveEngine:
                                     latency_ms=0.0,
                                 )
                             self._task_finished = True
+                            self._finish_sent_for_task = True
                             last_res["task_finished"] = True
+                            if _looks_like_question(self._active_user_task):
+                                last_res["summary"] = (
+                                    f"{last_res.get('claimed_summary', 'Done.')} "
+                                    "Answer the user's question concisely."
+                                )
+                            else:
+                                last_res["summary"] = (
+                                    f"{last_res.get('claimed_summary', 'Done.')} "
+                                    "Task complete — END YOUR TURN SILENTLY WITHOUT SPEAKING OR CALLING finish_task AGAIN."
+                                )
+                            if self._logger is not None:
+                                self._logger.log("FINISH_TASK_FINAL", f"task_finished=True (verifier=OFF) | {last_res.get('claimed_summary', '')}")
 
             if not cancelled_by_user and self._tool_epoch == epoch and req_inline_b64:
                 # Attach the requested screenshot directly inside the req_frame functionResponse

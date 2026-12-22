@@ -15,7 +15,7 @@ New-Item -ItemType Directory -Path $Stage -Force | Out-Null
 $Files = @(
   "actions.py","decision_verifier.py","desktop_tools.py","free_drive_cli.py",
   "hybrid_engine.py","live_client.py","live_grounder.py","live_tts.py","live_web.py",
-  "local_matcher.py","local_verify.py","main.py","overlay_ui.py","qwen_client.py",
+  "local_matcher.py","local_verify.py","main.py","memory_store.py","overlay_ui.py","qwen_client.py",
   "request_control.py","requirements.txt","README.md","screen_space.py",
   "session_logger.py","session_report.py","task_ledger.py","terminal_tui.py",
   "transcribe_client.py","ui_grounding.py","viewer.py","windows_cursor.py",".env.example"

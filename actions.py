@@ -674,6 +674,70 @@ DIRECT_TOOL_DECLARATIONS: list[dict[str, Any]] = [
             "required": ["action"],
         },
     },
+    {
+        "name": "write_memory",
+        "behavior": "BLOCKING",
+        "description": (
+            "Persist something useful the user taught you or told you to remember so Unhandy grows with the user. "
+            "Use category='General' for universal preferences (e.g. 'use GUI to set wallpaper') or personal facts "
+            "(birthday, pet's name, habits). Use the app/website name (e.g. 'YouTube', 'VS Code', 'GitHub') for "
+            "app- or site-specific shortcuts/procedures. Auto-creates missing categories and deduplicates notes."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "category": {
+                    "type": "STRING",
+                    "description": "'General' or the app/website name (e.g. 'YouTube', 'VS Code'). Case-insensitive.",
+                },
+                "note": {
+                    "type": "STRING",
+                    "description": "Concise, actionable note or fact to save (max 240 chars).",
+                },
+            },
+            "required": ["category", "note"],
+        },
+    },
+    {
+        "name": "get_memory",
+        "behavior": "BLOCKING",
+        "description": (
+            "Retrieve saved memories for a category (case-insensitive), 'General', or 'all' to list categories. "
+            "Only call this when the category appears in [Saved Memory Categories: ...] and was not already injected."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "category": {
+                    "type": "STRING",
+                    "description": "Category name (case-insensitive), 'General', or 'all'.",
+                },
+            },
+            "required": ["category"],
+        },
+    },
+    {
+        "name": "delete_memory",
+        "behavior": "BLOCKING",
+        "description": (
+            "Delete a saved memory note (case-insensitive match) from 'General' or an app/site category. "
+            "Pass note_match='*' ONLY when explicitly asked to delete an entire category."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "category": {
+                    "type": "STRING",
+                    "description": "'General' or the app/website category name (case-insensitive).",
+                },
+                "note_match": {
+                    "type": "STRING",
+                    "description": "Substring of the note to delete (case-insensitive), or '*' to wipe the whole category.",
+                },
+            },
+            "required": ["category", "note_match"],
+        },
+    },
 ]
 
 FUNCTION_DECLARATIONS.extend(DIRECT_TOOL_DECLARATIONS)
@@ -1452,6 +1516,26 @@ class DesktopActionExecutor:
 
             if name == "act_on_ui":
                 return self._execute_act_on_ui(args)
+
+            if name == "write_memory":
+                from memory_store import get_memory_store
+                return get_memory_store().write_memory(
+                    category=str(args.get("category", "")),
+                    note=str(args.get("note", "")),
+                )
+
+            if name == "get_memory":
+                from memory_store import get_memory_store
+                return get_memory_store().get_memory(
+                    category=str(args.get("category", "all")),
+                )
+
+            if name == "delete_memory":
+                from memory_store import get_memory_store
+                return get_memory_store().delete_memory(
+                    category=str(args.get("category", "")),
+                    note_match=str(args.get("note_match", "")),
+                )
 
             if self._toolbox is not None and hasattr(self._toolbox, name):
                 method = getattr(self._toolbox, name)

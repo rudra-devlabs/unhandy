@@ -340,23 +340,30 @@ def main() -> None:
     def _show_notice(msg: str) -> None:
         on_event("error", msg)
 
+    stt_fallback_to_live: list[bool] = [False]
+
+    def _is_agent_speaking(grace_s: float = 0.55) -> bool:
+        if active_backend[0] == "gemini":
+            return gemini_engine.is_speaking(grace_s=grace_s)
+        return tts_speaker.is_speaking(grace_s=grace_s)
+
     def _on_transcribe_event(kind: str, payload: str) -> None:
         if kind == "interim":
             on_event("voice_interim", payload)
         elif kind == "error":
             _show_notice(payload)
         elif kind == "status":
-            tui.add_timeline("VOICE", f"Transcriber {payload}", outcome="INFO")
+            tui.add_timeline("VOICE", f"Transcriber {payload}", outcome="WARN" if payload == "quota_exhausted" else "INFO")
             if payload == "listening":
                 on_event("voice_interim", "")
 
     def _on_transcribe_final(spoken_text: str) -> None:
-        if active_backend[0] not in ("qwen", "hybrid"):
+        if active_backend[0] == "gemini" and stt_fallback_to_live[0]:
             return
         cleaned = spoken_text.strip()
         if not cleaned:
             return
-        if tts_speaker.is_speaking(grace_s=0.6):
+        if _is_agent_speaking(grace_s=0.6):
             logger.log("STT_SKIPPED_ECHO", cleaned)
             return
         if is_filler_utterance(cleaned):
@@ -365,20 +372,32 @@ def main() -> None:
         on_event("voice_final", cleaned)
         route_send_text(cleaned)
 
+    def _on_transcribe_quota_exhausted(reason: str) -> None:
+        if stt_fallback_to_live[0]:
+            return
+        stt_fallback_to_live[0] = True
+        logger.log("STT_FALLBACK", f"{transcribe_model} quota exhausted -> {model} STT | {reason}")
+        tui.add_timeline("VOICE", f"Transcribe limit reached -> switched to Gemini 4 Live STT", outcome="WARN")
+        _show_notice("Transcribe daily limit reached — switched to Gemini 4 Live STT.")
+        if active_backend[0] == "gemini" and not mic_muted[0]:
+            gemini_engine.set_mic_muted(False)
+
     transcriber = GeminiLiveTranscriber(
         TranscribeConfig(api_key=api_key, model=transcribe_model),
         on_final=_on_transcribe_final,
-        on_interim=lambda txt: (None if tts_speaker.is_speaking(grace_s=0.55) else on_event("voice_interim", txt)),
+        on_interim=lambda txt: (None if _is_agent_speaking(grace_s=0.55) else on_event("voice_interim", txt)),
         on_event=_on_transcribe_event,
+        on_quota_exhausted=_on_transcribe_quota_exhausted,
         logger=logger,
-        echo_guard=lambda: tts_speaker.is_speaking(grace_s=0.55),
+        echo_guard=lambda: _is_agent_speaking(grace_s=0.55),
     )
 
     def route_toggle_mic(muted: bool) -> None:
         mic_muted[0] = bool(muted)
         tui.update_state(mic_muted=mic_muted[0], voice_interim="")
-        tui.add_timeline("VOICE", f"Mic {'MUTED' if mic_muted[0] else 'LIVE'}", outcome="INFO")
-        if active_backend[0] == "gemini":
+        stt_tag = "Gemini 4 Live STT" if (active_backend[0] == "gemini" and stt_fallback_to_live[0]) else transcribe_model
+        tui.add_timeline("VOICE", f"Mic {'MUTED' if mic_muted[0] else 'LIVE'} ({stt_tag})", outcome="INFO")
+        if active_backend[0] == "gemini" and stt_fallback_to_live[0]:
             transcriber.set_mic_muted(True)
             gemini_engine.set_mic_muted(mic_muted[0])
         else:
@@ -426,14 +445,19 @@ def main() -> None:
             )
             tui.add_timeline("CFG", f"Backend -> {qwen_engine.active_nim_model}", outcome="INFO")
         else:
-            transcriber.set_backend_active(False)
-            transcriber.set_mic_muted(True)
             qwen_engine.deactivate()
             hybrid_engine.deactivate()
             tts_buf.clear()
             tts_speaker.set_enabled(False)
             gemini_engine.set_speaker_muted(not tts_enabled[0])
-            gemini_engine.set_mic_muted(mic_muted[0])
+            if stt_fallback_to_live[0]:
+                transcriber.set_backend_active(False)
+                transcriber.set_mic_muted(True)
+                gemini_engine.set_mic_muted(mic_muted[0])
+            else:
+                gemini_engine.set_mic_muted(True)
+                transcriber.set_backend_active(True)
+                transcriber.set_mic_muted(mic_muted[0])
             gemini_engine.start()
             eff = normalize_thinking_level(cfg.thinking_level)
             tui.update_state(backend="gemini", model=model, effort=eff)
@@ -641,8 +665,8 @@ def main() -> None:
         tui.add_timeline("SYS", f"Live dashboard exposed: {lan_url} (local: {local_url})", outcome="OK")
     tui.add_timeline(
         "SYS",
-        f"Started | backend={initial_backend} | model={init_llm_lbl} | decider={verifier.active_model} "
-        f"| effort={thinking_level if initial_backend == 'gemini' else qwen_effort} | verifier={'ON' if verifier.enabled else 'OFF'}",
+        f"Started | backend={initial_backend} | model={init_llm_lbl} | stt={transcribe_model} (fallback={model}) "
+        f"| effort={thinking_level if initial_backend == 'gemini' else qwen_effort}",
         outcome="OK",
     )
 
@@ -655,7 +679,10 @@ def main() -> None:
         tts_speaker.set_enabled(tts_enabled[0])
         transcriber.set_backend_active(True)
     else:
+        gemini_engine.set_mic_muted(True)
         gemini_engine.start()
+        transcriber.set_backend_active(True)
+        transcriber.set_mic_muted(True)
     try:
         ui.run()
     finally:

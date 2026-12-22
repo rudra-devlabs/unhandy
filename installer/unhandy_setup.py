@@ -38,6 +38,7 @@ RUNTIME_FILES = [
     "local_matcher.py",
     "local_verify.py",
     "main.py",
+    "memory_store.py",
     "overlay_ui.py",
     "qwen_client.py",
     "request_control.py",
