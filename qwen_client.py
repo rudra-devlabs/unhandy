@@ -1833,7 +1833,7 @@ class QwenEngine:
                     res = mapped_args
                     exec_ms = 0.0
                 else:
-                    if mapped_name in ("type_text", "press_key", "hotkey"):
+                    if mapped_name in ("type_text", "press_key", "hotkey") and not getattr(self._executor, 'independent', False):
                         _ensure_non_overlay_focus(self._overlay_hwnd, prefer_hwnd=self._last_agent_hwnd)
                     self._emit("action_log", f"qwen:{action}")
                     if self._logger is not None:

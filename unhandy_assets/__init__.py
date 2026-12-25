@@ -15,9 +15,13 @@ def event_name(label):
 def image_url(name):
     return 'data:image/png;base64,' + b64encode((ROOT/'art'/name).read_bytes()).decode('ascii')
 
+def with_typewriter(html):
+    script = (ROOT / 'typewriter.js').read_text(encoding='utf-8')
+    return html.replace('<script>', '<script>\n' + script + '\n', 1)
+
 def style_prompt(html):
     style = ('<style>#chatInput{cursor:url(' + image_url('text-32.png') +
-             ') 16 16,text;caret-color:#ff5017}</style>')
+             ') 16 16,text;caret-color:#fafafa}</style>')
     return html.replace('</head>',style+'</head>',1)
 
 @lru_cache(maxsize=1)

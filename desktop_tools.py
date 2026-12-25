@@ -11,6 +11,8 @@ import time
 from typing import Any, Callable, Optional
 import webbrowser
 
+from agent_input import Target, independent_mode
+
 
 _user32 = ctypes.windll.user32
 _kernel32 = ctypes.windll.kernel32
@@ -295,11 +297,13 @@ def _enum_visible_windows(exclude_hwnd: int = 0) -> list[dict[str, Any]]:
             return True
         if _is_window_cloaked(int(hwnd)):
             return True
+        is_minimized = bool(_user32.IsIconic(hwnd))
         rect = wintypes.RECT()
         _user32.GetWindowRect(hwnd, ctypes.byref(rect))
         w = int(rect.right - rect.left)
         h = int(rect.bottom - rect.top)
-        if w < 80 or h < 60:
+        # Minimized windows report off-screen taskbar bounds (h ≈ 28px), so keep them visible in lists/focus.
+        if (not is_minimized) and (w < 80 or h < 60):
             return True
 
         exe_name = ""
@@ -453,6 +457,7 @@ class DesktopToolbox:
         self._workspace = (workspace_dir or Path.cwd()).resolve()
         self._exclude_hwnd = exclude_hwnd
         self._key_tapper = key_tapper
+        self._independent = independent_mode()
         self._last_browser: str = ""
         self._last_abs_dir: Optional[Path] = None
 
@@ -740,6 +745,13 @@ class DesktopToolbox:
 
     def focus_window(self, title_query: str = "", hwnd: int = 0) -> dict[str, Any]:
         match = self._find_window(title_query, hwnd=hwnd)
+        # Retry briefly when a UWP app (e.g. Calculator, Settings) is mid-transition into ApplicationFrameHost.
+        if match is None and (title_query or hwnd):
+            for _ in range(3):
+                time.sleep(0.15)
+                match = self._find_window(title_query, hwnd=hwnd)
+                if match is not None:
+                    break
         if match is None:
             return {"status": "error", "action": "focus_window", "error": f"No open window matches '{title_query or hwnd}'"}
         _bring_hwnd_to_front(match["hwnd"])
@@ -801,9 +813,11 @@ class DesktopToolbox:
         title_query: str = "",
         hwnd: int = 0,
         normalized: bool = False,
-        focus: bool = True,
+        focus: Optional[bool] = None,
     ) -> dict[str, Any]:
         """Move and resize a window (DPI-aware, compensates for invisible DWM shadow borders)."""
+        if focus is None:
+            focus = not self._independent
         match = self._find_window(title_query, hwnd=hwnd)
         if match is None:
             return {"status": "error", "action": "move_window", "error": f"No window matches '{title_query or hwnd}'"}
@@ -848,7 +862,7 @@ class DesktopToolbox:
         position: str,
         title_query: str = "",
         hwnd: int = 0,
-        focus: bool = True,
+        focus: Optional[bool] = None,
     ) -> dict[str, Any]:
         """Snap/tile a window flush to the monitor work area without taskbar overlap."""
         pos = str(position or "").strip().lower().replace("_", "-")
@@ -970,8 +984,7 @@ class DesktopToolbox:
             t["tab_number"] = idx
         return tabs
 
-    @staticmethod
-    def _close_tab_uia_or_middle(hwnd: int, tab_idx_0: int) -> bool:
+    def _close_tab_uia_or_middle(self, hwnd: int, tab_idx_0: int) -> bool:
         """Close the tab at sorted position `tab_idx_0` via child Close button Invoke or middle-click."""
         import uiautomation as auto
 
@@ -1019,7 +1032,14 @@ class DesktopToolbox:
                     except Exception:
                         pass
         if not closed and (target_cx or target_cy):
-            _middle_click_screen_px(target_cx, target_cy)
+            if self._independent:
+                target = Target.at(target_cx, target_cy)
+                if target.root != hwnd:
+                    return False
+                target.mouse(target_cx, target_cy, 0x207, 16)
+                target.mouse(target_cx, target_cy, 0x208)
+            else:
+                _middle_click_screen_px(target_cx, target_cy)
             closed = True
         return closed
 
@@ -1079,7 +1099,8 @@ class DesktopToolbox:
         if win is None:
             return {"status": "error", "action": "close_tab", "error": f"No open browser window matches '{window_query or hwnd}'"}
 
-        _bring_hwnd_to_front(win["hwnd"])
+        if not self._independent:
+            _bring_hwnd_to_front(win["hwnd"])
         tabs = self._inspect_window_tabs(win["hwnd"])
         if not tabs:
             return {"status": "error", "action": "close_tab", "error": f"No tabs detected in '{win['title']}'"}
@@ -1116,12 +1137,17 @@ class DesktopToolbox:
             return {
                 "status": "error",
                 "action": "close_tab",
-                "error": f"Tab number(s) {missing or targets} out of range (1..{len(tabs)}) in '{win['title']}'",
+                "error": f"Could not target tab(s) {missing or targets} in '{win['title']}'. Check the tab list and window visibility.",
             }
+        # Give Chromium/Edge a brief beat to remove the closed TabItem from UIA so remaining_tabs isn't stale.
+        time.sleep(0.15)
         remaining = [
             {"tab_number": i, "title": t["title"], "active": t["active"]}
             for i, t in enumerate(self._inspect_window_tabs(win["hwnd"]), 1)
         ]
+        if self._independent and len(remaining) != len(tabs) - len(closed_info):
+            return {"status": "error", "action": "close_tab", "remaining_tabs": remaining,
+                    "error": "Could not confirm tab closure. Check the updated list before retrying."}
         labels = ", ".join(f"#{c['tab_number']} ({c['title'][:30]})" for c in reversed(closed_info))
         return {
             "status": "ok",

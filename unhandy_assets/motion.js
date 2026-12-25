@@ -13,19 +13,20 @@ window.UnhandyCursor = function (host, source = 'art/chrome-64.png', spinSource 
     el.style.cssText='position:absolute;box-sizing:border-box;display:block;opacity:0;'+css;
     wrap.appendChild(el); return el;
   }
-  const ring = 'inset:21%;border:2px solid #ff5017;border-radius:50%;';
-  const outer = part('div',ring), inner = part('div',ring+'border-color:#ff8b54;');
-  const css = 'width:32%;height:32%;left:47.2%;top:47.2%;transform-origin:8.75% 8.75%;';
+  const ring = 'inset:21%;border:2px solid #fafafa;outline:1px solid #151515aa;border-radius:50%;';
+  const outer = part('div',ring), inner = part('div',ring+'border-color:#bcbcbc;');
+  // Match the native cursor's 16,2 hotspot at 32px.
+  const css = 'width:32%;height:32%;left:34%;top:48%;transform-origin:50% 6.25%;';
   const echoes = [part('img',css),part('img',css)], tip = part('img',css);
   for(const img of [...echoes,tip])img.src=source;
   const mark = part('div','left:30%;top:30%;width:40%;height:40%;');
   const spin = part('img','inset:25%;width:50%;height:50%;');
   const beam = part('img','width:32%;height:32%;left:34%;top:34%;');
   beam.src=textSource;
-  const badge = part('div','width:14%;height:14%;left:65.2%;top:47.2%;');
+  const badge = part('div','width:14%;height:14%;left:54%;top:47%;');
   const glyphs = {
-    thinking:'<g><circle cx="30" cy="20" r="4.5" fill="#ff5017"/><circle cx="15" cy="11.34" r="3.5" fill="#ff8854"/><circle cx="15" cy="28.66" r="3" fill="#f7f5ef"/></g>',
-    verifying:'<path d="M9 16V9H16 M24 9H31V16 M31 24V31H24 M16 31H9V24" stroke="#f7f5ef" fill="none" stroke-width="2.6"/><rect x="8" y="18" width="24" height="4" rx="2" fill="#ff5017"/>'
+    thinking:'<g><circle cx="30" cy="20" r="4.5" fill="#fff"/><circle cx="15" cy="11.34" r="3.5" fill="#ddd"/><circle cx="15" cy="28.66" r="3" fill="#aaa"/></g>',
+    verifying:'<path d="M9 16V9H16 M24 9H31V16 M31 24V31H24 M16 31H9V24" stroke="#ddd" fill="none" stroke-width="2.6"/><rect x="8" y="18" width="24" height="4" rx="2" fill="#fff"/>'
   };
   const anim = (el,frames,duration,delay=0) => el.animate(frames,{duration,delay,fill:'both',easing:'cubic-bezier(.2,.78,.32,1)'});
   function clear() {
@@ -37,6 +38,10 @@ window.UnhandyCursor = function (host, source = 'art/chrome-64.png', spinSource 
     clear();
     if(!Object.hasOwn(timings,name))name='click';
     const ms=timings[name];
+    if(name==='move' && persistent){
+      wrap.style.opacity=tip.style.opacity='1';
+      return;
+    }
     if(Object.hasOwn(glyphs,name)){
       const thinking=name==='thinking';
       wrap.style.opacity=tip.style.opacity=badge.style.opacity='1';
@@ -63,9 +68,7 @@ window.UnhandyCursor = function (host, source = 'art/chrome-64.png', spinSource 
     const motion=(...poses)=>anim(tip,poses.map(transform=>({transform,opacity:1})),ms*.82);
     const rest='translate(0,0) scale(1) rotate(0deg)',press='scale(.76)';
     switch(name){
-      case 'move':
-        echoes.forEach((el,i)=>anim(el,[{transform:`translate(${55+i*25}%,${49+i*21}%)`,opacity:.28-i*.08},{transform:'translate(0,0)',opacity:0}],225,30*i));
-        motion('translate(63%,51%) rotate(12deg)',rest);break;
+      case 'move':tip.style.opacity='1';break;
       case 'double':ping(outer,0,270);ping(inner,117,290);motion(press,rest,press,rest);break;
       case 'hold':anim(outer,[{opacity:.9,transform:'scale(1.18)'},{opacity:.9,transform:'scale(.42)'}],310);motion(rest,press,press,rest);break;
       case 'grab':motion(rest,'scale(.78) rotate(-14deg)','scale(.88) rotate(-9deg)');
@@ -75,10 +78,10 @@ window.UnhandyCursor = function (host, source = 'art/chrome-64.png', spinSource 
         echoes.forEach((el,i)=>anim(el,[{opacity:.35,transform:'translateY(0)'},{opacity:0,transform:'translateY(60%)'}],195,i*95));break;
       case 'type':anim(beam,[{opacity:1,transform:'scaleY(.74)'},{opacity:1,transform:'scaleY(1.08)'},{opacity:.55,transform:'scaleY(1)'},{opacity:1,transform:'scaleY(1)'}],ms);break;
       case 'scan':
-        mark.innerHTML='<svg viewBox="0 0 40 40" fill="none" stroke="#ff5017" stroke-width="2.5"><path d="M1 11V1H11 M29 1H39V11 M39 29V39H29 M11 39H1V29"/></svg>';
+        mark.innerHTML='<svg viewBox="0 0 40 40" fill="none" stroke="#fff" stroke-width="2.5"><path d="M1 11V1H11 M29 1H39V11 M39 29V39H29 M11 39H1V29"/></svg>';
         anim(mark,[{opacity:.5,transform:'scale(1.75)'},{opacity:1,transform:'scale(.82)'}],315);motion('scale(.8)',rest);break;
       case 'success':case 'error':
-        mark.innerHTML='<svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="19" fill="#ff5017"/><path fill="none" stroke="#09090b" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="'+(name==='success'?'M10 21L17 28L30 13':'M12 12L28 28 M28 12L12 28')+'"/></svg>';
+        mark.innerHTML='<svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="19" stroke="#fff" fill="'+(name==='success'?'#191919':'#ce3232')+'"/><path fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="'+(name==='success'?'M10 21L17 28L30 13':'M12 12L28 28 M28 12L12 28')+'"/></svg>';
         anim(mark,[{opacity:0,transform:'scale(.25)'},{opacity:1,transform:'scale(1.08)'},{opacity:1,transform:'scale(1)'}],225);
         if(name==='success')ping();else anim(mark,[{translate:'-12%'},{translate:'12%'},{translate:'-6%'},{translate:'0%'}],205);
         break;

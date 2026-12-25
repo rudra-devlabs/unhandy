@@ -42,6 +42,6 @@ if __name__ == '__main__':
     measure('Decision image prep (replica)', lambda: decision_encode(frame))
     measure('Live image prep', lambda: _encode_jpeg_b64(_load_pil(frame)))
     measure('Create and close HTTP/2 client', make_client)
-    with patch('actions._send_inputs', lambda _: None), patch('actions._user32'):
+    with patch('actions._send_inputs', lambda _: None), patch('actions._user32'), patch('agent_input.independent_mode', return_value=False):
         executor = actions.DesktopActionExecutor()
         measure('Type 1000 ASCII chars (native send stubbed)', lambda: executor._type_unicode('x'*1000), 3)

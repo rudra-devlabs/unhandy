@@ -10,6 +10,7 @@ from typing import Any, Optional
 import sounddevice as sd
 import websockets
 
+from chotu_tts_fallback import ChotuFallbackTTS, DEFAULT_VOICE as CHOTU_DEFAULT_VOICE
 from live_client import AudioOutputBuffer, WS_BASE
 from session_logger import SessionLogger
 
@@ -59,6 +60,9 @@ class LiveTTSConfig:
     max_turns_per_session: int = 24
     idle_reconnect_s: float = 480.0
     temperature: float = 0.0
+    fallback_voice: str = CHOTU_DEFAULT_VOICE
+    fallback_enabled: bool = True
+    force_local: bool = False
 
 
 class GeminiLiveTTSSpeaker:
@@ -81,6 +85,7 @@ class GeminiLiveTTSSpeaker:
         self._stop_event = threading.Event()
         self._ready_event = threading.Event()
         self._out_stream: Optional[sd.RawOutputStream] = None
+        self._fallback = ChotuFallbackTTS(voice=cfg.fallback_voice, sample_rate=cfg.sample_rate)
 
     @property
     def enabled(self) -> bool:
@@ -90,6 +95,45 @@ class GeminiLiveTTSSpeaker:
     @property
     def voice_name(self) -> str:
         return self._cfg.voice_name
+
+    @property
+    def fallback_voice(self) -> str:
+        return self._fallback.voice
+
+    async def _speak_via_fallback(self, gen: int, text: str, reason: str) -> bool:
+        """Speak `text` locally using Chotu-TTS FP32 single-pass (af_nicole) when Live TTS fails."""
+        if not self._cfg.fallback_enabled or not self._fallback.is_available():
+            return False
+        with self._lock:
+            if gen != self._gen or not self._enabled:
+                return False
+        try:
+            pcm, synth_ms = await asyncio.to_thread(self._fallback.synthesize_pcm16, text)
+            with self._lock:
+                if gen != self._gen or not self._enabled:
+                    return False
+            if not pcm:
+                return False
+            self._audio_out.write(pcm)
+            self._log(
+                "TTS_FALLBACK",
+                f"voice={self._fallback.voice} reason={reason} synth={synth_ms:.1f}ms bytes={len(pcm)} chars={len(text)}",
+            )
+            if self._logger is not None and hasattr(self._logger, "log_trace"):
+                self._logger.log_trace(
+                    "TTS",
+                    voice=self._fallback.voice,
+                    model="chotu-tts-v0.3-fp32",
+                    text=text,
+                    fallback=True,
+                    reason=reason,
+                    total_ms=round(synth_ms, 1),
+                    bytes=len(pcm),
+                )
+            return True
+        except Exception as fb_exc:
+            self._log("TTS_ERROR", f"Chotu fallback TTS ({self._fallback.voice}) failed: {fb_exc}")
+            return False
 
     @property
     def is_playing(self) -> bool:
@@ -107,7 +151,7 @@ class GeminiLiveTTSSpeaker:
                 pass
 
     def start(self) -> None:
-        if not self._enabled or not self._cfg.api_key:
+        if not self._enabled or (not self._cfg.api_key and not self._cfg.force_local):
             return
         if self._thread is not None and self._thread.is_alive():
             return
@@ -309,7 +353,7 @@ class GeminiLiveTTSSpeaker:
 
         try:
             # Pre-warm immediately when enabled for minimal first-turn TTFA
-            if not self._stop_event.is_set() and self.enabled:
+            if not self._stop_event.is_set() and self.enabled and not self._cfg.force_local:
                 try:
                     ws = await self._connect_and_setup()
                     last_used_at = time.monotonic()
@@ -332,6 +376,10 @@ class GeminiLiveTTSSpeaker:
                     if gen != self._gen:
                         continue
 
+                if self._cfg.force_local:
+                    await self._speak_via_fallback(gen, text, reason="force_local")
+                    continue
+
                 # Rotate or reconnect stale sockets transparently
                 if (
                     ws is None
@@ -343,6 +391,7 @@ class GeminiLiveTTSSpeaker:
                         ws = await self._connect_and_setup()
                     except Exception as exc:
                         self._log("TTS_ERROR", f"Live TTS reconnect failed: {exc}")
+                        await self._speak_via_fallback(gen, text, reason="connect_failed")
                         continue
 
                 t0 = time.perf_counter()
@@ -416,6 +465,13 @@ class GeminiLiveTTSSpeaker:
                     with self._lock:
                         still_current = (gen == self._gen) and self._enabled
                     if still_current and not self._stop_event.is_set() and total_bytes == 0:
-                        pending_item = (gen, text)
+                        exc_low = str(exc or "").lower()
+                        is_quota = any(k in exc_low for k in ("quota", "429", "resource exhausted", "rate limit", "1011"))
+                        if is_quota:
+                            await self._speak_via_fallback(gen, text, reason="quota_error")
+                        else:
+                            used_fb = await self._speak_via_fallback(gen, text, reason="stream_error")
+                            if not used_fb:
+                                pending_item = (gen, text)
         finally:
             await _close_ws()

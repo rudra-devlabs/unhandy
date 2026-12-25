@@ -2099,7 +2099,7 @@ class HybridOrchestrator:
         """
         if os.environ.get("GUI_LAUNCH", "true").strip().lower() not in ("1", "true", "yes"):
             return None
-        if not isinstance(self._executor, DesktopActionExecutor):
+        if not isinstance(self._executor, DesktopActionExecutor) or self._executor.independent:
             return None
         if not getattr(self._executor, "enabled", True):
             return None
@@ -2251,7 +2251,7 @@ class HybridOrchestrator:
                 return err_res, ms
             exec_tool = r_tool
             exec_args = r_args
-        if exec_tool in ("type_text", "press_key", "hotkey"):
+        if exec_tool in ("type_text", "press_key", "hotkey") and not getattr(self._executor, 'independent', False):
             _ensure_non_overlay_focus(self._overlay_hwnd, prefer_hwnd=self._last_agent_hwnd)
         if self._on_action_log is not None:
             try:

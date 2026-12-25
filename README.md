@@ -2,7 +2,7 @@
 
 **Open source computer use agent for Windows.**
 
-Free, open-source, **0 GB VRAM**, single-API-key desktop agent powered by **`models/gemini-4-live`** (`MINIMAL` thinking) and local **`minishlab/potion-base-8M`**. Voice and text control, **`~1.0 s` median first action**, polished metallic-chrome overlay notch, custom cursor & sound kit, and standalone Windows installer/uninstaller.
+Free, open-source, **0 GB VRAM**, single-API-key desktop agent powered by **`models/gemini-4-live`** (`MINIMAL` thinking) and local **`minishlab/potion-base-8M`**. Voice and text control, **`~1.0 s` median first action**, matte-black overlay, custom cursor & sound kit, and standalone Windows installer/uninstaller.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-ff5017.svg)](LICENSE)
 [![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-09090b.svg)](#quick-start)
@@ -83,15 +83,15 @@ User (Voice / Text)
   └─ Silent auto-reconnect with stale resumption-handle cleanup
         │
         ▼
-[Execution Layer] actions.py + desktop_tools.py + ui_grounding.py + local_verify.py
+[Execution Layer] actions.py + agent_input.py + desktop_tools.py + ui_grounding.py + local_verify.py
   ├─ Win32 UI Automation snapping + invisible-char cleanup (e.g. Edge ZWSP titles)
   ├─ Smooth Bezier cursor glide (115–420 ms) + overlay click-through bypass
   ├─ Strict absolute-path guard on write_file (prevents stray files in app folder)
-  └─ 64-bit safe clipboard, shell, file tools, reversible Chrome cursor SFX
+  └─ 64-bit safe clipboard, shell, file tools, reversible cursor kit
         │
         ▼
 [UI & Observability]
-  ├─ Top-edge metallic chrome + #ff5017 enamel notch (Fraunces 600 Italic, local WOFF2)
+  ├─ Top-edge activity notch, transcript and collapsible prompt bar
   ├─ Terminal TUI (terminal_tui.py)
   ├─ Dark-mode LAN Web Dashboard (live_web.py via --expose)
   └─ Split-screen Session Replay (viewer.py)
@@ -119,9 +119,22 @@ User (Voice / Text)
 
 ---
 
+## Task ledger and recovery
+
+Gemini Live tracks the original request, corrections, attempted actions, observed results and outstanding requirements in `%LOCALAPPDATA%\Unhandy\tasks.sqlite3`. The terminal shows the task ID and verification status. The ledger applies to typed requests and voice commands. The experimental Hybrid engine has a separate task history in the same database.
+
+- **Completion:** Unhandy checks simple app launches, recognized browser addresses and exact text writes locally. More complex goals get a separate read-only review using the same Gemini Live model and API key. This uses additional tokens and can add latency. Each requirement needs a finding linked to observed evidence. A missing result, timeout or malformed review leaves the task unfinished.
+- **Saved files:** `write_file` and screenshots get automatic read-back. For downloads and exports, the agent calls `inspect_output` with the new local path. The ledger rechecks file hashes at completion. Text-based PDFs use `pypdf` (up to 80 pages); encrypted or image-only PDFs cannot be verified this way. Reviews use bounded excerpts, up to 12,000 characters per output. Some binary formats provide only size and identity evidence.
+- **Recovery:** Say or type `resume` for the latest unfinished task, or `resume <task-id>` for a specific one. Use `Actually, save it as revised.pdf instead` to correct a request. A correction invalidates earlier completion proofs. If a crash left an action uncertain, check what happened before saying `resume confirmed applied` or `resume confirmed not applied`. An interrupted exact text write can be checked automatically.
+- **Limits:** After three rejected finishes, three consecutive failures, or 80 changing actions outside a continuous loop, the agent pauses for review. It also blocks a fourth identical consecutive action outside a loop. A failed prerequisite cancels the rest of that batch. `Alt+R` re-enables desktop actions if you paused them. Use `resume` to reopen a paused task.
+- **Privacy:** The local SQLite database can contain prompts, tool outputs, excerpts of documents and UI labels. It persists between sessions. For complex verification, relevant evidence and, when needed, a fresh screen image go to Gemini. With screen capture paused, only available non-image evidence can be reviewed. Quit Unhandy before deleting the database if you want to clear the task history.
+
 ## UI, Cursor Kit & Installer
 
-- **Metallic Chrome Notch (`overlay_ui.py`):** MacBook-style top-flush inverted notch with brushed silver/gunmetal chrome rim, `#ff5017` orange enamel fill, subtle animated specular glint, and offline-bundled **`Fraunces` 600 Italic** variable font (`unhandy_assets/fonts/Fraunces-Italic.woff2`).
+- **[Matte overlay preview](docs/overlay-preview.gif):** The top notch shows the current action and a red Stop button. Stop interrupts the turn and pauses desktop actions; press `Alt+R` to resume. Messages unfold below the notch. Click **Type** or press `Alt+Space` to open the prompt. `Enter` sends, `Shift+Enter` adds a line, and `Esc` collapses the bar with your draft intact. The empty prompt collapses after five seconds.
+- **Prompt and pointer:** The prompt starts at one line, grows as you type up to four lines, then scrolls. The matte arrow glides smoothly between targets. Set `SMOOTH_CURSOR=false` for instant moves. The legacy `UNHANDY_CURSOR=chrome` setting selects the new matte artwork.
+- **Independent input (default):** Unhandy's arrow starts at screen center, remembers its own position and hides when idle. Windows keeps your normal pointer. The agent uses UI Automation and window messages for compatible controls. Click a field with the agent before typing. Moving your mouse doesn't change its target. Applications can still change focus, ignore messages, or require real input. Verify the result on screen, especially in browsers, games and custom canvases.
+- **Shared input (opt-in):** For an app that needs physical input, quit with `Alt+Q` and run `python main.py --shared-input` for one session. This permits moving your mouse and sending global keystrokes. For a persistent choice, set `UNHANDY_INPUT_MODE=shared` in `.env`; remove it or set `independent` and restart to switch back. Unhandy never changes modes automatically. Neither mode installs a Windows cursor scheme at startup.
 - **Custom Cursor & Sound Kit (`unhandy_assets/`):** 5 native Windows cursors (`.cur`/`.ani`), 14 crisp `24 kHz` mono `.wav` SFX cues, `motion.js`, and optional reversible system-wide cursor installer (`windows_cursor.py`).
 - **Standalone Windows Installer & Uninstaller (`installer/`):**
   - `UnhandySetup.exe` (`~18 MB`): matte-dark frameless WebView2 setup wizard (zero outer glow), scrollable layout with pinned footer, isolated `.venv`, minimal runtime `requirements.txt`, optional local-only `GEMINI_API_KEY` entry, Desktop/Start Menu/Startup shortcuts, and permanent arrow `.ico`.
@@ -161,7 +174,7 @@ UNHANDY_CURSOR_SOUND=on
 
 Run:
 ```powershell
-# Start unhandy (TUI + top-edge chrome notch overlay)
+# Start unhandy (TUI + matte overlay)
 python main.py
 
 # Start with dark-mode LAN monitoring dashboard (default port 8765)
@@ -171,8 +184,10 @@ python main.py -e --port 8765
 # Replay recorded sessions in browser
 python viewer.py
 
-# Run offline regression suite (27 checks, zero API calls)
+# Offline regression suites (no API calls)
 python audit/offline_checks.py
+python audit/ledger_checks.py
+python audit/virtual_cursor_checks.py
 ```
 
 ### Rebuild Installer & Uninstaller
@@ -189,17 +204,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File installer\build_installer.ps
 |---|---|
 | `main.py` | Entry point, locked `gemini-4-live` (`MINIMAL`) runtime, CLI flags (`-e`/`--expose`, `--port`) |
 | `live_client.py` | Gemini 4 Live WebSocket engine, atomic `req_frame`, `"open"`-only Potion routing, clean reconnects |
+| `task_ledger.py`, `live_ledger.py` | SQLite task checkpoints, recovery, evidence checks and Gemini Live completion review |
 | `local_matcher.py` | Zero-VRAM `minishlab/potion-base-8M` + fuzzy app/website matcher (`~0.1 ms` CPU) |
 | `local_verify.py` | Deterministic local post-action verification |
-| `overlay_ui.py` | Hardware-composited click-through WebView2 overlay & metallic chrome notch |
-| `actions.py` | Win32 input dispatch, smooth Bezier cursor glide, UTF-16 typing, overlay bypass |
+| `overlay_ui.py` | WebView2 activity notch, transcript, Stop target and prompt bar |
+| `actions.py`, `agent_input.py` | Independent pointer, UI Automation and targeted Win32 messages, optional shared input |
 | `desktop_tools.py` | Safe file I/O (absolute-path `write_file`), 64-bit clipboard, shell, window/tab control, ZWSP cleanup |
 | `ui_grounding.py` | Windows UI Automation element tree scanner & semantic snapping |
-| `windows_cursor.py` | Reversible system-wide unhandy Chrome cursor utility |
+| `windows_cursor.py` | Reversible system-wide unhandy pointer and motion cursors |
 | `terminal_tui.py` | Live Rich terminal UI with minimal locked shortcuts |
 | `live_web.py` | Stdlib dark-mode LAN monitoring dashboard (SSE + frame preview) |
 | `viewer.py` / `viewer_static/` | Split-screen local session replay server with HTTP Range video scrubbing |
-| `unhandy_assets/` | Chrome cursor art, native `.cur`/`.ani`, 14 `.wav` SFX, and `Fraunces-Italic.woff2` |
+| `unhandy_assets/` | Matte pointer art, native `.cur`/`.ani`, and 14 `.wav` SFX |
 | `installer/` | Frameless matte-dark Setup & Uninstall GUIs + PyInstaller build scripts + `unhandy.ico` |
 | `audit/` | Technical review (`UNHANDY_REVIEW.md`), `offline_checks.py` (27/27), latency & trace tools |
 | `docs/` | `DESIGN.md`, `PRODUCT.md`, `execution-flow.excalidraw` |

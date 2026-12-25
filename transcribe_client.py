@@ -5,7 +5,7 @@ import json
 import re
 import threading
 import time
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 import sounddevice as sd
 import websockets
@@ -111,6 +111,8 @@ class GeminiLiveTranscriber:
         on_quota_exhausted: Optional[Callable[[str], None]] = None,
         logger: Optional[SessionLogger] = None,
         echo_guard: Optional[Callable[[], bool]] = None,
+        min_vocab_refresh_interval_s: float = 12.0,
+        vocab_idle_quiet_s: float = 1.2,
     ) -> None:
         self._cfg = cfg
         self._on_final = on_final
@@ -119,6 +121,8 @@ class GeminiLiveTranscriber:
         self._on_quota_exhausted = on_quota_exhausted
         self._logger = logger
         self._echo_guard = echo_guard
+        self._min_vocab_refresh_interval_s = max(3.0, float(min_vocab_refresh_interval_s))
+        self._vocab_idle_quiet_s = max(0.4, float(vocab_idle_quiet_s))
 
         self._active = False
         self._mic_muted = True
@@ -129,6 +133,15 @@ class GeminiLiveTranscriber:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._mic_queue: Optional[asyncio.Queue[bytes]] = None
 
+        self._vocab_lock = threading.Lock()
+        self._custom_vocab: tuple[str, ...] = tuple(cfg.custom_vocabulary or ())
+        self._active_session_vocab: tuple[str, ...] = ()
+        self._vocab_dirty = False
+        self._vocab_event: Optional[asyncio.Event] = None
+        self._in_utterance = False
+        self._last_activity_at = 0.0
+        self._session_started_at = 0.0
+
     @property
     def quota_exhausted(self) -> bool:
         return self._quota_exhausted
@@ -136,6 +149,40 @@ class GeminiLiveTranscriber:
     @property
     def is_listening(self) -> bool:
         return self._active and not self._mic_muted and not self._quota_exhausted
+
+    def get_custom_vocabulary(self) -> tuple[str, ...]:
+        with self._vocab_lock:
+            return self._custom_vocab
+
+    def update_custom_vocabulary(self, vocab: Sequence[str], *, force: bool = False) -> bool:
+        """Update STT customVocabulary; recycles WS cleanly when idle (setup-only field)."""
+        dedup: list[str] = []
+        seen: set[str] = set()
+        for raw in vocab:
+            term = " ".join(str(raw or "").split()).strip()
+            if len(term) < 2:
+                continue
+            key = term.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            dedup.append(term[:48])
+            if len(dedup) >= 1000:
+                break
+        new_tuple = tuple(dedup)
+        with self._vocab_lock:
+            if not force and new_tuple == self._custom_vocab:
+                return False
+            self._custom_vocab = new_tuple
+            self._vocab_dirty = True
+            loop = self._loop
+            ev = self._vocab_event
+        if loop is not None and loop.is_running() and ev is not None:
+            try:
+                loop.call_soon_threadsafe(ev.set)
+            except Exception:
+                pass
+        return True
 
     def _emit(self, kind: str, payload: str = "") -> None:
         if self._logger is not None:
@@ -249,8 +296,10 @@ class GeminiLiveTranscriber:
             mic_stream.start()
             while not self._stop_event.is_set() and self._active and not self._mic_muted and not self._quota_exhausted:
                 try:
-                    await self._run_session()
+                    recycled_for_vocab = await self._run_session()
                     self._consecutive_errors = 0
+                    if recycled_for_vocab and not self._stop_event.is_set() and self._active and not self._mic_muted:
+                        await asyncio.sleep(0.05)
                 except asyncio.CancelledError:
                     break
                 except Exception as exc:
@@ -288,9 +337,14 @@ class GeminiLiveTranscriber:
                 pass
             self._emit("status", "stopped")
 
-    async def _run_session(self) -> None:
+    async def _run_session(self) -> bool:
         url = f"{TRANSCRIBE_WS_BASE}?key={self._cfg.api_key}"
         self._emit("status", "connecting")
+        self._vocab_event = asyncio.Event()
+        with self._vocab_lock:
+            session_vocab = self._custom_vocab
+            self._active_session_vocab = session_vocab
+            self._vocab_dirty = False
         async with websockets.connect(
             url,
             open_timeout=12,
@@ -302,8 +356,8 @@ class GeminiLiveTranscriber:
             if not model_name.startswith("models/"):
                 model_name = f"models/{model_name}"
             tr_cfg: dict = {"mode": self._cfg.mode}
-            if self._cfg.custom_vocabulary:
-                tr_cfg["customVocabulary"] = list(self._cfg.custom_vocabulary)[:1000]
+            if session_vocab:
+                tr_cfg["customVocabulary"] = list(session_vocab)[:1000]
             setup = {
                 "setup": {
                     "model": model_name,
@@ -326,12 +380,17 @@ class GeminiLiveTranscriber:
                         break
 
             self._consecutive_errors = 0
+            self._in_utterance = False
+            self._session_started_at = time.monotonic()
+            self._emit("vocab_applied", f"{len(session_vocab)} terms")
             self._emit("status", "listening")
             send_task = asyncio.create_task(self._send_mic_loop(ws))
             recv_task = asyncio.create_task(self._recv_loop(ws))
+            vocab_task = asyncio.create_task(self._vocab_refresh_waiter())
             # Live Transcribe sessions cap at ~10 minutes; recycle cleanly at 9 min
             ttl_task = asyncio.create_task(asyncio.sleep(540))
-            tasks = [send_task, recv_task, ttl_task]
+            tasks = [send_task, recv_task, vocab_task, ttl_task]
+            recycled_for_vocab = False
             try:
                 done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 for t in pending:
@@ -339,13 +398,47 @@ class GeminiLiveTranscriber:
                 for t in done:
                     if t is ttl_task:
                         continue
+                    if t is vocab_task:
+                        recycled_for_vocab = True
+                        if self._logger is not None:
+                            with self._vocab_lock:
+                                n_terms = len(self._custom_vocab)
+                            self._logger.log("TRANSCRIBE_VOCAB_REFRESH", f"recycling WS cleanly for {n_terms} terms")
+                        continue
                     exc = t.exception()
                     if exc is not None:
                         raise exc
+                return recycled_for_vocab
             finally:
                 for t in tasks:
                     if not t.done():
                         t.cancel()
+
+    async def _vocab_refresh_waiter(self) -> None:
+        """Wait until vocab changed AND the user is idle before recycling the WebSocket."""
+        ev = self._vocab_event
+        if ev is None:
+            await asyncio.sleep(540)
+            return
+        while not self._stop_event.is_set() and self._active and not self._mic_muted:
+            await ev.wait()
+            ev.clear()
+            while not self._stop_event.is_set() and self._active and not self._mic_muted:
+                with self._vocab_lock:
+                    dirty = self._vocab_dirty and (self._custom_vocab != self._active_session_vocab)
+                if not dirty:
+                    break
+                now = time.monotonic()
+                session_age = now - self._session_started_at
+                quiet_for = now - self._last_activity_at if self._last_activity_at > 0 else 999.0
+                if (
+                    not self._in_utterance
+                    and quiet_for >= self._vocab_idle_quiet_s
+                    and session_age >= self._min_vocab_refresh_interval_s
+                    and not (self._echo_guard is not None and self._echo_guard())
+                ):
+                    return
+                await asyncio.sleep(0.35)
 
     async def _send_mic_loop(self, ws) -> None:
         assert self._mic_queue is not None
@@ -416,6 +509,8 @@ class GeminiLiveTranscriber:
                 session_sent = f"{session_sent} {text}".strip() if session_sent else text
             last_sent = text
             last_sent_at = now
+            self._in_utterance = False
+            self._last_activity_at = now
             self._emit("final", text)
             self._on_final(text)
             if self._on_interim is not None:
@@ -432,6 +527,8 @@ class GeminiLiveTranscriber:
             if va_type == "ACTIVITY_START":
                 final_parts.clear()
                 last_interim = ""
+                self._in_utterance = True
+                self._last_activity_at = time.monotonic()
 
             sc = msg.get("serverContent") or {}
             interim = (sc.get("interimInputTranscription") or {}).get("text")
@@ -439,12 +536,17 @@ class GeminiLiveTranscriber:
                 clean_interim = _strip_prefix(interim.strip(), session_sent)
                 if clean_interim and clean_interim != last_interim:
                     last_interim = clean_interim
+                    self._in_utterance = True
+                    self._last_activity_at = time.monotonic()
                     if self._on_interim is not None:
                         self._on_interim(clean_interim)
 
             in_tr = (sc.get("inputTranscription") or {}).get("text")
             if in_tr and in_tr.strip():
+                self._last_activity_at = time.monotonic()
                 _append_part(final_parts, in_tr.strip())
 
             if sc.get("generationComplete") or va_type == "ACTIVITY_END":
+                self._in_utterance = False
+                self._last_activity_at = time.monotonic()
                 _flush_final()

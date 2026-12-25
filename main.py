@@ -1,10 +1,9 @@
 import argparse
-import atexit
 import ctypes
 import os
 from pathlib import Path
-import signal
 import sys
+import threading
 
 from actions import THINKING_LEVELS, DesktopActionExecutor, normalize_thinking_level
 from decision_verifier import DecisionVerifier, load_decision_keys_from_opencode
@@ -27,7 +26,13 @@ from qwen_client import (
 )
 from session_logger import SessionLogger
 from terminal_tui import TerminalTUI
-from transcribe_client import GeminiLiveTranscriber, TranscribeConfig, is_filler_utterance
+from stt_vocab import DynamicVocabRefresher
+from transcribe_client import (
+    DEFAULT_TRANSCRIBE_VOCAB,
+    GeminiLiveTranscriber,
+    TranscribeConfig,
+    is_filler_utterance,
+)
 from ui_grounding import UIAScanner
 
 
@@ -56,6 +61,8 @@ def main() -> None:
         default=8765,
         help="Port for the --expose live dashboard server (default: 8765)",
     )
+    parser.add_argument('--shared-input', action='store_true',
+                        help='Allow physical mouse and keyboard input for this session')
     cli_args, _ = parser.parse_known_args()
 
     if sys.platform == "win32":
@@ -77,6 +84,8 @@ def main() -> None:
             pass
 
     _load_dotenv(Path(__file__).resolve().parent / ".env")
+    if cli_args.shared_input:
+        os.environ['UNHANDY_INPUT_MODE'] = 'shared'
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key or api_key == "your_gemini_api_key_here":
@@ -119,10 +128,14 @@ def main() -> None:
         hybrid_provider = "gemini"
     subtitles = os.environ.get("SUBTITLES_ENABLED", "true").lower() in ("1", "true", "yes")
     tts_voice = os.environ.get("GEMINI_LIVE_VOICE", "Koda").strip() or "Koda"
+    force_local_tts = (
+        os.environ.get("FORCE_LOCAL_TTS", "").strip().lower() in ("1", "true", "yes", "on")
+        or os.environ.get("DISABLE_CLOUD_TTS", "").strip().lower() in ("1", "true", "yes", "on")
+    )
     tts_enabled: list[bool] = [
         os.environ.get("TTS_ENABLED", "true").lower() in ("1", "true", "yes")
     ]
-    speaker_muted = not tts_enabled[0]
+    speaker_muted = True if force_local_tts else (not tts_enabled[0])
 
     cfg = LiveConfig(
         api_key=api_key,
@@ -223,11 +236,11 @@ def main() -> None:
         model=init_llm_lbl,
         effort=thinking_level if initial_backend == "gemini" else qwen_effort,
         verifier_enabled=verifier.enabled,
-        last_verify=f"{init_dec_lbl} (ON)" if verifier.enabled else "OFF (skipped)",
+        last_verify="Ledger ready" if initial_backend == 'gemini' else (init_dec_lbl if verifier.enabled else 'OFF'),
         mode="hybrid" if initial_backend == "hybrid" else qwen_mode,
         mic_muted=True,
         tts_enabled=tts_enabled[0],
-        tts_voice=tts_voice,
+        tts_voice=(os.environ.get("CHOTU_TTS_VOICE", "af_nicole").strip() or "af_nicole") if force_local_tts else tts_voice,
         status="Starting",
     )
 
@@ -236,7 +249,8 @@ def main() -> None:
             api_key=api_key,
             model=model,
             voice_name=tts_voice,
-            enabled=tts_enabled[0] and initial_backend != "gemini",
+            enabled=tts_enabled[0] and (force_local_tts or initial_backend != "gemini"),
+            force_local=force_local_tts,
         ),
         logger=logger,
     )
@@ -244,7 +258,15 @@ def main() -> None:
 
     def on_event(kind: str, payload: str) -> None:
         if ui_ref:
-            ui_ref[0].push_event(kind, payload)
+            # A Live turn can finish while a loop or screen watch is still running.
+            overlay_payload = payload
+            if kind == "status" and payload == "live" and active_backend[0] == "gemini":
+                if gemini_engine._loop_mgr.is_running:
+                    overlay_payload = "executing"
+                # Watch completion itself emits 'live' just before its worker exits.
+                elif threading.current_thread() is gemini_engine._thread and gemini_engine._screen_watcher.is_watching:
+                    overlay_payload = "watching"
+            ui_ref[0].push_event(kind, overlay_payload)
         if kind == "user_text":
             tts_buf.clear()
             tts_speaker.cancel()
@@ -261,11 +283,11 @@ def main() -> None:
             tts_speaker.cancel()
         elif kind == "ai_transcript":
             tui.append_reply(payload, role="MODEL")
-            if active_backend[0] != "gemini" and tts_enabled[0] and payload:
+            if (force_local_tts or active_backend[0] != "gemini") and tts_enabled[0] and payload:
                 tts_buf.append(payload)
         elif kind == "turn_complete":
             tui.finish_reply()
-            if active_backend[0] != "gemini" and tts_enabled[0] and tts_buf:
+            if (force_local_tts or active_backend[0] != "gemini") and tts_enabled[0] and tts_buf:
                 full_reply = "".join(tts_buf).strip()
                 tts_buf.clear()
                 if full_reply:
@@ -295,14 +317,11 @@ def main() -> None:
     def on_kill_switch() -> None:
         tui.update_state(pointer_locked=False)
         if ui_ref:
-            ui_ref[0].set_pointer_locked(False)
             ui_ref[0].push_event("actions_paused", "")
 
     def _on_working_changed(working: bool) -> None:
         # Never block the user's physical mouse during network/planning calls (#29)
         tui.update_state(pointer_locked=False)
-        if ui_ref:
-            ui_ref[0].set_pointer_locked(False)
 
     executor = DesktopActionExecutor(
         on_visual=on_visual,
@@ -315,6 +334,7 @@ def main() -> None:
         toolbox=toolbox,
     )
     toolbox._key_tapper = executor.tap_key
+    logger.log('INPUT_MODE', 'independent' if executor.independent else 'shared (physical input enabled)')
     gemini_engine = GeminiLiveEngine(
         cfg,
         on_event=on_event,
@@ -366,6 +386,8 @@ def main() -> None:
             on_event("voice_interim", payload)
         elif kind == "error":
             _show_notice(payload)
+        elif kind == "vocab_applied":
+            tui.add_timeline("VOICE", f"STT vocab active ({payload})", outcome="INFO")
         elif kind == "status":
             tui.add_timeline("VOICE", f"Transcriber {payload}", outcome="WARN" if payload == "quota_exhausted" else "INFO")
             if payload == "listening":
@@ -386,10 +408,14 @@ def main() -> None:
         on_event("voice_final", cleaned)
         route_send_text(cleaned)
 
+    vocab_refresher_ref: list[DynamicVocabRefresher] = []
+
     def _on_transcribe_quota_exhausted(reason: str) -> None:
         if stt_fallback_to_live[0]:
             return
         stt_fallback_to_live[0] = True
+        if vocab_refresher_ref:
+            vocab_refresher_ref[0].stop()
         logger.log("STT_FALLBACK", f"{transcribe_model} quota exhausted -> {model} STT | {reason}")
         tui.add_timeline("VOICE", f"Transcribe limit reached -> switched to Gemini 4 Live STT", outcome="WARN")
         _show_notice("Transcribe daily limit reached — switched to Gemini 4 Live STT.")
@@ -405,6 +431,14 @@ def main() -> None:
         logger=logger,
         echo_guard=lambda: _is_agent_speaking(grace_s=0.55),
     )
+    vocab_refresher = DynamicVocabRefresher(
+        scanner=scanner,
+        transcriber=transcriber,
+        base_vocab=DEFAULT_TRANSCRIBE_VOCAB,
+        memory_store=gemini_engine._memory_store,
+        logger=logger,
+    )
+    vocab_refresher_ref.append(vocab_refresher)
 
     def route_toggle_mic(muted: bool) -> None:
         mic_muted[0] = bool(muted)
@@ -416,6 +450,8 @@ def main() -> None:
             gemini_engine.set_mic_muted(mic_muted[0])
         else:
             gemini_engine.set_mic_muted(True)
+            if not mic_muted[0]:
+                vocab_refresher.trigger_now()
             transcriber.set_backend_active(True)
             transcriber.set_mic_muted(mic_muted[0])
 
@@ -462,8 +498,8 @@ def main() -> None:
             qwen_engine.deactivate()
             hybrid_engine.deactivate()
             tts_buf.clear()
-            tts_speaker.set_enabled(False)
-            gemini_engine.set_speaker_muted(not tts_enabled[0])
+            tts_speaker.set_enabled(tts_enabled[0] and force_local_tts)
+            gemini_engine.set_speaker_muted(True if force_local_tts else (not tts_enabled[0]))
             if stt_fallback_to_live[0]:
                 transcriber.set_backend_active(False)
                 transcriber.set_mic_muted(True)
@@ -582,13 +618,14 @@ def main() -> None:
     def route_set_tts(enabled: bool) -> bool:
         tts_enabled[0] = bool(enabled)
         tts_buf.clear()
-        gemini_engine.set_speaker_muted(not tts_enabled[0])
-        tts_speaker.set_enabled(tts_enabled[0] and active_backend[0] != "gemini")
-        logger.log("TTS_TOGGLE", f"{'ON' if tts_enabled[0] else 'OFF'}:{tts_voice}")
-        tui.update_state(tts_enabled=tts_enabled[0], tts_voice=tts_voice)
+        gemini_engine.set_speaker_muted(True if force_local_tts else (not tts_enabled[0]))
+        tts_speaker.set_enabled(tts_enabled[0] and (force_local_tts or active_backend[0] != "gemini"))
+        active_voice_lbl = tts_speaker.fallback_voice if force_local_tts else tts_voice
+        logger.log("TTS_TOGGLE", f"{'ON' if tts_enabled[0] else 'OFF'}:{active_voice_lbl}")
+        tui.update_state(tts_enabled=tts_enabled[0], tts_voice=active_voice_lbl)
         tui.add_timeline(
             "CFG",
-            f"TTS -> {'ON (' + tts_voice + ')' if tts_enabled[0] else 'OFF'} (Alt+T / s)",
+            f"TTS -> {'ON (' + active_voice_lbl + ')' if tts_enabled[0] else 'OFF'} (Alt+T / s)",
             outcome="INFO",
         )
         return tts_enabled[0]
@@ -617,60 +654,23 @@ def main() -> None:
         qwen_engine.set_user_typing(typing)
         hybrid_engine.set_user_typing(typing)
 
-    session_cursor_active: list[bool] = [False]
-    session_cursor_restored: list[bool] = [False]
-
-    def _restore_session_cursor() -> None:
-        if not session_cursor_active[0] or session_cursor_restored[0]:
-            return
-        session_cursor_restored[0] = True
-        try:
-            import windows_cursor
-            if windows_cursor.restore_session_cursors():
-                logger.log("CURSOR_RESTORE", "Restored original Windows cursors on exit")
-        except Exception as exc:
-            try:
-                logger.log("CURSOR_RESTORE_ERR", str(exc))
-            except Exception:
-                pass
-
-    if sys.platform == "win32" and os.environ.get("UNHANDY_CURSOR", "chrome").lower() == "chrome":
-        try:
-            import windows_cursor
-            session_cursor_active[0] = bool(windows_cursor.apply_session_cursors(shine=False))
-            if session_cursor_active[0]:
-                logger.log("CURSOR_APPLY", "Applied Unhandy Chrome cursor system-wide for this session")
-                atexit.register(_restore_session_cursor)
-                for _sig in (signal.SIGINT, signal.SIGTERM):
-                    try:
-                        _prev = signal.getsignal(_sig)
-                        def _sig_handler(signum, frame, prev=_prev):
-                            _restore_session_cursor()
-                            if callable(prev):
-                                prev(signum, frame)
-                            elif prev == signal.SIG_DFL:
-                                raise SystemExit(0)
-                        signal.signal(_sig, _sig_handler)
-                    except Exception:
-                        pass
-        except Exception as exc:
-            logger.log("CURSOR_APPLY_ERR", str(exc))
-
     _quit_done = [False]
     def route_quit() -> None:
         if _quit_done[0]:
             return
         _quit_done[0] = True
+        vocab_refresher.stop()
         transcriber.stop()
         tts_speaker.stop()
         hybrid_engine.stop()
         qwen_engine.stop()
         gemini_engine.stop()
-        _restore_session_cursor()
 
     def register_overlay_hwnd(hwnd: int) -> None:
         if hwnd:
+            executor.set_overlay_hwnd(int(hwnd))
             scanner.set_exclude_hwnd(int(hwnd))
+            vocab_refresher.set_exclude_hwnd(int(hwnd))
             toolbox.set_exclude_hwnd(int(hwnd))
             gemini_engine.set_overlay_hwnd(int(hwnd))
             qwen_engine.set_overlay_hwnd(int(hwnd))
@@ -686,11 +686,38 @@ def main() -> None:
             outcome="OK" if enabled else "ABORT",
         )
 
+    def route_stop_work() -> None:
+        # The overlay already paused the executor, loops and watcher through
+        # route_toggle_actions(False). Also interrupt any in-flight model turn:
+        # Live's reconnect path clears audio, cancels pending tools and retires
+        # the WebSocket without destroying the shared capture or input devices.
+        tts_buf.clear()
+        tts_speaker.cancel()
+        tui.finish_reply()
+        if active_backend[0] != "gemini":
+            # Deactivation advances the request epoch and drains pending work.
+            engine = hybrid_engine if active_backend[0] == "hybrid" else qwen_engine
+            engine.deactivate()
+            engine.activate()
+            return
+
+        def interrupt_turn() -> None:
+            # Do not offer the cancelled goal for automatic resumption.
+            gemini_engine._reset_task_tracking("")
+            gemini_engine._turn_t0 = None
+            gemini_engine._speech_allowed = False
+            gemini_engine._request_reconnect()
+
+        loop = gemini_engine._loop
+        if loop and loop.is_running():
+            loop.call_soon_threadsafe(interrupt_turn)
+
     ui = OverlayWindow(
         on_send_text=route_send_text,
         on_toggle_mic=route_toggle_mic,
         on_toggle_screen=gemini_engine.set_screen_paused,
         on_toggle_actions=route_toggle_actions,
+        on_stop_work=route_stop_work,
         on_quit=route_quit,
         on_user_typing=route_user_typing,
         on_typing_pause=gemini_engine.on_typing_pause,
@@ -714,6 +741,7 @@ def main() -> None:
     )
     ui_ref.append(ui)
 
+    vocab_refresher.start()
     tui.start()
     live_web: LiveWebServer | None = None
     if cli_args.expose:
@@ -746,7 +774,10 @@ def main() -> None:
         ui.run()
     finally:
         route_quit()
-        _restore_session_cursor()
+        try:
+            executor.shutdown()
+        except Exception:
+            pass
         if live_web is not None:
             live_web.stop()
         tui.stop()

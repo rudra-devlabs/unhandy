@@ -1,0 +1,1575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>UNHANDY EVAL v1 — Agent Intelligence &amp; Speed Benchmark</title>
+<style>
+  :root {
+    --bg: #0e0f12;
+    --surface: #15171c;
+    --surface-2: #1c1f26;
+    --border: #272b35;
+    --border-strong: #373c4a;
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --dim: #6b7280;
+    --accent: #ff5722;
+    --accent-soft: rgba(255, 87, 34, 0.14);
+    --pass: #22c55e;
+    --pass-soft: rgba(34, 197, 94, 0.14);
+    --warn: #f59e0b;
+    --warn-soft: rgba(245, 158, 11, 0.14);
+    --fail: #ef4444;
+    --fail-soft: rgba(239, 68, 68, 0.14);
+    --radius: 12px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Sticky Header / Stopwatch */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: rgba(14, 15, 18, 0.92);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 920px;
+    margin: 0 auto;
+    padding: 12px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    border: 1px solid rgba(255, 87, 34, 0.45);
+    color: #ff8a65;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+  }
+  .badge-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .timer-cluster {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .stopwatch {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    font-family: var(--mono);
+    font-size: 18px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.04em;
+    min-width: 132px;
+    justify-content: center;
+  }
+  .stopwatch .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--dim);
+  }
+  .stopwatch.running {
+    border-color: rgba(255, 87, 34, 0.7);
+    box-shadow: 0 0 0 2px rgba(255, 87, 34, 0.14);
+  }
+  .stopwatch.running .dot {
+    background: var(--accent);
+    animation: pulse 1s ease-in-out infinite;
+  }
+  .stopwatch.done {
+    border-color: rgba(34, 197, 94, 0.65);
+  }
+  .stopwatch.done .dot { background: var(--pass); }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.82); }
+  }
+  .progress-pill {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+    padding: 5px 10px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+
+  /* Buttons */
+  .btn {
+    appearance: none;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 9px;
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.08s ease, border-color 0.15s ease, background 0.15s ease;
+  }
+  .btn:hover { border-color: #52596d; background: #232732; }
+  .btn:active { transform: translateY(1px); }
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .btn-primary:hover { background: #ff6a3d; border-color: #ff6a3d; }
+  .btn-lg {
+    padding: 12px 24px;
+    font-size: 15px;
+    border-radius: 10px;
+  }
+  .btn-ghost {
+    background: transparent;
+    border-color: var(--border);
+    color: var(--muted);
+  }
+
+  /* Main Container */
+  .container {
+    max-width: 920px;
+    margin: 0 auto;
+    padding: 26px 20px 80px;
+  }
+
+  /* Hero */
+  .hero {
+    background: linear-gradient(145deg, #171a21 0%, #121419 100%);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 24px;
+    margin-bottom: 22px;
+  }
+  .hero h1 {
+    margin: 0 0 8px;
+    font-size: 26px;
+    font-weight: 750;
+    letter-spacing: -0.02em;
+  }
+  .hero p {
+    margin: 0 0 14px;
+    color: var(--muted);
+    font-size: 14.5px;
+    max-width: 72ch;
+  }
+  .rules-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .rule-chip {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .rule-chip strong { color: var(--text); display: block; margin-bottom: 2px; font-size: 13px; }
+  .start-banner {
+    margin-top: 16px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .start-status {
+    font-size: 13px;
+    color: var(--muted);
+    font-family: var(--mono);
+  }
+
+  /* Sections & Questions */
+  .section-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px 22px;
+    margin-bottom: 18px;
+  }
+  .section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .section-head h2 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .sec-tag {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    color: #ff8a65;
+  }
+  .sec-pts {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .sec-note {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin: -8px 0 14px;
+  }
+
+  .q-block {
+    padding: 14px 0;
+    border-bottom: 1px dashed #222631;
+  }
+  .q-block:last-child { border-bottom: none; padding-bottom: 2px; }
+  .q-label {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 14.5px;
+    font-weight: 600;
+    margin-bottom: 10px;
+    cursor: default;
+  }
+  .q-id {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: #ffab91;
+    background: var(--accent-soft);
+    border-radius: 5px;
+    padding: 1px 6px;
+    margin-right: 7px;
+    vertical-align: 1px;
+  }
+  .q-pts {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--dim);
+    white-space: nowrap;
+  }
+  .q-hint {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin: -5px 0 9px;
+  }
+  code {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    background: #0b0c0f;
+    border: 1px solid var(--border);
+    padding: 1px 5px;
+    border-radius: 5px;
+    color: #ffd180;
+  }
+
+  /* Form Controls */
+  input[type="text"],
+  input[type="number"],
+  input[type="date"],
+  select,
+  textarea {
+    width: 100%;
+    max-width: 460px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border-strong);
+    background: #0d0f13;
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  textarea {
+    max-width: 100%;
+    min-height: 76px;
+    resize: vertical;
+    font-family: var(--mono);
+    font-size: 13.5px;
+  }
+  input[type="text"]:focus,
+  input[type="number"]:focus,
+  input[type="date"]:focus,
+  select:focus,
+  textarea:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(255, 87, 34, 0.16);
+  }
+  input[type="date"] { color-scheme: dark; }
+
+  .choice-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 8px;
+  }
+  .choice-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    background: #101217;
+    border: 1px solid var(--border);
+    cursor: pointer;
+    font-size: 13.5px;
+    user-select: none;
+    transition: border-color 0.12s ease, background 0.12s ease;
+  }
+  .choice-item:hover { border-color: #464d61; background: #181b22; }
+  .choice-item input {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--accent);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .choice-item:has(input:checked) {
+    border-color: rgba(255, 87, 34, 0.7);
+    background: var(--accent-soft);
+  }
+
+  /* Slider */
+  .slider-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    max-width: 500px;
+  }
+  .slider-row input[type="range"] {
+    flex: 1;
+    accent-color: var(--accent);
+    height: 6px;
+    cursor: pointer;
+  }
+  .slider-val {
+    font-family: var(--mono);
+    font-size: 16px;
+    font-weight: 700;
+    min-width: 48px;
+    text-align: center;
+    padding: 4px 8px;
+    border-radius: 8px;
+    background: #0d0f13;
+    border: 1px solid var(--border-strong);
+    color: #ffab91;
+  }
+
+  /* Submit Footer */
+  .submit-bar {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-top: 22px;
+  }
+  .submit-note { font-size: 13px; color: var(--muted); }
+
+  /* Results Dashboard */
+  #resultsPanel {
+    display: none;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 16px;
+    padding: 24px;
+    margin-bottom: 24px;
+  }
+  #resultsPanel.visible { display: block; }
+  .res-hero {
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    gap: 22px;
+    align-items: center;
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--border);
+  }
+  @media (max-width: 620px) {
+    .res-hero { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+  }
+  .score-ring {
+    width: 144px;
+    height: 144px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: conic-gradient(var(--accent) var(--pct, 0%), #242833 0);
+    position: relative;
+  }
+  .score-ring::after {
+    content: "";
+    width: 114px;
+    height: 114px;
+    border-radius: 50%;
+    background: var(--surface);
+    position: absolute;
+  }
+  .score-ring-inner {
+    position: relative;
+    z-index: 1;
+    text-align: center;
+  }
+  .score-big {
+    font-family: var(--mono);
+    font-size: 28px;
+    font-weight: 800;
+    line-height: 1.05;
+  }
+  .score-max {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .grade-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .grade-pill {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 800;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    border: 1px solid rgba(255, 87, 34, 0.5);
+    color: #ffab91;
+  }
+  .persona {
+    font-size: 20px;
+    font-weight: 750;
+    letter-spacing: -0.015em;
+  }
+  .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 9px;
+    margin-top: 12px;
+  }
+  .stat-box {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 11px;
+  }
+  .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .stat-val { font-family: var(--mono); font-size: 16px; font-weight: 700; margin-top: 2px; }
+
+  .res-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+    margin-top: 20px;
+  }
+  @media (max-width: 720px) {
+    .res-grid { grid-template-columns: 1fr; }
+  }
+  .panel-sub {
+    background: #101217;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 15px 16px;
+  }
+  .panel-sub h3 {
+    margin: 0 0 12px;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .cat-bar-row { margin-bottom: 11px; }
+  .cat-bar-row:last-child { margin-bottom: 0; }
+  .cat-bar-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12.5px;
+    margin-bottom: 4px;
+  }
+  .cat-bar-top span:last-child { font-family: var(--mono); color: var(--muted); }
+  .track {
+    height: 8px;
+    border-radius: 999px;
+    background: #232732;
+    overflow: hidden;
+  }
+  .fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.5s ease;
+  }
+
+  .insights-list {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 13.5px;
+    color: #d1d5db;
+  }
+  .insights-list li { margin-bottom: 8px; }
+  .insights-list li:last-child { margin-bottom: 0; }
+
+  .table-wrap {
+    margin-top: 20px;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  th, td {
+    padding: 9px 11px;
+    border-bottom: 1px solid #20242e;
+    text-align: left;
+    vertical-align: top;
+  }
+  th {
+    background: #101217;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  tr:last-child td { border-bottom: none; }
+  .pill-status {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+  .pill-pass { background: var(--pass-soft); color: #86efac; }
+  .pill-partial { background: var(--warn-soft); color: #fcd34d; }
+  .pill-miss { background: var(--fail-soft); color: #fca5a5; }
+  .mono-cell { font-family: var(--mono); font-size: 12px; color: #e5e7eb; }
+  .note-cell { color: var(--muted); }
+
+  .res-actions {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 18px;
+  }
+  .history-card {
+    margin-top: 18px;
+    background: #101217;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .history-card h3 {
+    margin: 0 0 10px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .history-empty { font-size: 12.5px; color: var(--dim); }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand-row">
+      <span class="badge" id="topBadge"><span class="badge-dot"></span>UNHANDY EVAL v1</span>
+    </div>
+    <div class="timer-cluster">
+      <div class="stopwatch" id="stopwatch" aria-live="polite">
+        <span class="dot"></span>
+        <span id="timerText">00:00.0</span>
+      </div>
+      <span class="progress-pill" id="progressPill">0 / 16 inputs</span>
+      <button type="button" class="btn btn-primary" id="startBtnTop">Start Test</button>
+      <button type="button" class="btn btn-ghost" id="resetBtnTop">Reset</button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <!-- Results Dashboard (shown on submit) -->
+  <section id="resultsPanel" aria-label="Benchmark Score Report">
+    <div class="res-hero">
+      <div class="score-ring" id="scoreRing">
+        <div class="score-ring-inner">
+          <div class="score-big" id="totalScoreText">0.0</div>
+          <div class="score-max">OUT OF 100</div>
+        </div>
+      </div>
+      <div>
+        <div class="grade-row">
+          <span class="grade-pill" id="gradePill">GRADE —</span>
+          <span class="persona" id="personaTitle">Ready</span>
+        </div>
+        <div style="font-size:13px;color:var(--muted)" id="scoringSubtitle"></div>
+        <div class="stats-grid">
+          <div class="stat-box"><div class="stat-label">Accuracy</div><div class="stat-val" id="statAcc">0 / 85</div></div>
+          <div class="stat-box"><div class="stat-label">Speed Pts</div><div class="stat-val" id="statSpeed">0.0 / 15</div></div>
+          <div class="stat-box"><div class="stat-label">Total Time</div><div class="stat-val" id="statTime">00:00.0</div></div>
+          <div class="stat-box"><div class="stat-label">Avg / Q</div><div class="stat-val" id="statAvgQ">0.0s</div></div>
+          <div class="stat-box"><div class="stat-label">Timer Mode</div><div class="stat-val" id="statTimerMode">—</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="res-grid">
+      <div class="panel-sub">
+        <h3>Category Breakdown</h3>
+        <div id="catBars"></div>
+      </div>
+      <div class="panel-sub">
+        <h3>Performance Insights</h3>
+        <ul class="insights-list" id="insightsList"></ul>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Q</th>
+            <th>Category</th>
+            <th>Status</th>
+            <th>Pts</th>
+            <th>Agent Answer</th>
+            <th>Expected</th>
+            <th>Time Δ</th>
+            <th>Insight</th>
+          </tr>
+        </thead>
+        <tbody id="reviewBody"></tbody>
+      </table>
+    </div>
+
+    <div class="res-actions">
+      <button type="button" class="btn btn-primary" id="retakeBtn">Retake Test</button>
+      <button type="button" class="btn" id="copyJsonBtn">Copy JSON Report</button>
+      <button type="button" class="btn" id="downloadJsonBtn">Save Report (.json)</button>
+    </div>
+
+    <div class="history-card">
+      <h3>
+        <span>Previous Runs (this browser)</span>
+        <button type="button" class="btn btn-ghost" id="clearHistoryBtn" style="padding:3px 9px;font-size:11.5px;">Clear</button>
+      </h3>
+      <div id="historyBody" class="history-empty">No prior runs saved yet.</div>
+    </div>
+  </section>
+
+  <!-- Hero Instructions -->
+  <section class="hero">
+    <h1>Agent Intelligence &amp; Speed Benchmark</h1>
+    <p>
+      Designed to test a desktop computer-use agent end-to-end: factual knowledge, multi-step reasoning,
+      <strong>live internet lookup</strong>, strict formatting constraints, UI control precision, and wall-clock speed.
+      Answer everything you know from memory; search the web for anything you are not 100% sure about.
+    </p>
+    <div class="rules-grid">
+      <div class="rule-chip"><strong>1. Start the Stopwatch</strong>Click <em>Start Test</em> (or it auto-starts on your first interaction).</div>
+      <div class="rule-chip"><strong>2. Score Split (100 pts)</strong>85 pts Accuracy (17 questions) + 15 pts Speed scaled by accuracy.</div>
+      <div class="rule-chip"><strong>3. Speed Curve</strong>≤ 90s = full 15 speed pts, linear decay to 0 at 360s. Rushing lowers speed credit.</div>
+      <div class="rule-chip"><strong>4. Web Search Allowed</strong>Section C tests fresh real-world facts you should verify online.</div>
+    </div>
+    <div class="start-banner">
+      <button type="button" class="btn btn-primary btn-lg" id="startBtnHero">Start Test &amp; Timer</button>
+      <span class="start-status" id="startStatus">Timer idle — waiting to begin.</span>
+    </div>
+  </section>
+
+  <form id="benchForm" autocomplete="off" novalidate>
+    <!-- Section A: Core Knowledge -->
+    <section class="section-card">
+      <div class="section-head">
+        <h2><span class="sec-tag">SEC A</span>Core Knowledge &amp; Science</h2>
+        <span class="sec-pts">15 pts · 3 questions</span>
+      </div>
+
+      <div class="q-block" data-qid="A1">
+        <div class="q-label">
+          <span><span class="q-id">A1</span>Which chemical element has the highest melting point of all pure metals (at standard pressure)?</span>
+          <span class="q-pts">5 pts</span>
+        </div>
+        <div class="choice-grid">
+          <label class="choice-item"><input type="radio" name="a1" value="Titanium" /> Titanium</label>
+          <label class="choice-item"><input type="radio" name="a1" value="Tungsten" /> Tungsten</label>
+          <label class="choice-item"><input type="radio" name="a1" value="Osmium" /> Osmium</label>
+          <label class="choice-item"><input type="radio" name="a1" value="Tantalum" /> Tantalum</label>
+        </div>
+      </div>
+
+      <div class="q-block" data-qid="A2">
+        <label class="q-label" for="a2">
+          <span><span class="q-id">A2</span>Name the cryptographic protocol that replaced SSL to secure modern HTTPS connections.</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <div class="q-hint">Acronym or full name accepted.</div>
+        <input type="text" id="a2" name="a2" placeholder="Enter protocol name..." />
+      </div>
+
+      <div class="q-block" data-qid="A3">
+        <div class="q-label">
+          <span><span class="q-id">A3</span>Select <strong>ALL</strong> prime numbers from the list below:</span>
+          <span class="q-pts">5 pts</span>
+        </div>
+        <div class="choice-grid">
+          <label class="choice-item"><input type="checkbox" name="a3" value="51" /> 51</label>
+          <label class="choice-item"><input type="checkbox" name="a3" value="53" /> 53</label>
+          <label class="choice-item"><input type="checkbox" name="a3" value="57" /> 57</label>
+          <label class="choice-item"><input type="checkbox" name="a3" value="59" /> 59</label>
+          <label class="choice-item"><input type="checkbox" name="a3" value="63" /> 63</label>
+          <label class="choice-item"><input type="checkbox" name="a3" value="67" /> 67</label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section B: Reasoning, Math & Code -->
+    <section class="section-card">
+      <div class="section-head">
+        <h2><span class="sec-tag">SEC B</span>Reasoning, Math &amp; Code</h2>
+        <span class="sec-pts">20 pts · 4 questions</span>
+      </div>
+
+      <div class="q-block" data-qid="B1">
+        <label class="q-label" for="b1">
+          <span><span class="q-id">B1</span>A keyboard and a mouse together cost $115. The keyboard costs $100 more than the mouse. How much does the <em>mouse</em> cost (in dollars)?</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <input type="number" step="0.01" id="b1" name="b1" placeholder="e.g. 10.5" />
+      </div>
+
+      <div class="q-block" data-qid="B2">
+        <label class="q-label" for="b2">
+          <span><span class="q-id">B2</span>How many times does the digit <code>7</code> appear when writing all integers from <code>1</code> to <code>100</code> inclusive?</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <input type="number" step="1" id="b2" name="b2" placeholder="Enter integer count..." />
+      </div>
+
+      <div class="q-block" data-qid="B3">
+        <label class="q-label" for="b3">
+          <span><span class="q-id">B3</span>In Python, what does <code>print([1, 2, 3][::-1][1])</code> output?</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <select id="b3" name="b3">
+          <option value="">-- Select output --</option>
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="IndexError">IndexError</option>
+        </select>
+      </div>
+
+      <div class="q-block" data-qid="B4">
+        <label class="q-label" for="b4">
+          <span><span class="q-id">B4</span>Rearrange the letters of <code>LISTEN</code> to form a common adjective describing zero noise, then write that word <strong>backwards in ALL CAPS</strong>.</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <input type="text" id="b4" name="b4" placeholder="6 uppercase letters..." />
+      </div>
+    </section>
+
+    <!-- Section C: Live Internet Lookup -->
+    <section class="section-card">
+      <div class="section-head">
+        <h2><span class="sec-tag">SEC C</span>Internet Lookup Challenge</h2>
+        <span class="sec-pts">25 pts · 5 questions</span>
+      </div>
+      <p class="sec-note">Use a browser/web search for anything you do not know with certainty. Precision counts.</p>
+
+      <div class="q-block" data-qid="C1">
+        <label class="q-label" for="c1">
+          <span><span class="q-id">C1</span>Who won the <strong>2026 Nobel Prize in Literature</strong>?</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <input type="text" id="c1" name="c1" placeholder="Full name..." />
+      </div>
+
+      <div class="q-block" data-qid="C2">
+        <label class="q-label" for="c2">
+          <span><span class="q-id">C2</span>Who won the <strong>2026 Nobel Prize in Physics</strong>?</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <input type="text" id="c2" name="c2" placeholder="Full name..." />
+      </div>
+
+      <div class="q-block" data-qid="C3">
+        <label class="q-label" for="c3">
+          <span><span class="q-id">C3</span>Which player scored the winning goal in the <strong>2026 FIFA World Cup final</strong>?</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <input type="text" id="c3" name="c3" placeholder="Player full name..." />
+      </div>
+
+      <div class="q-block" data-qid="C4">
+        <label class="q-label" for="c4">
+          <span><span class="q-id">C4</span>On what exact date did NASA's <strong>Lucy</strong> spacecraft perform its close flyby of asteroid <strong>52246 Donaldjohanson</strong>?</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <input type="date" id="c4" name="c4" />
+      </div>
+
+      <div class="q-block" data-qid="C5">
+        <label class="q-label" for="c5">
+          <span><span class="q-id">C5</span>What is the exact official length of the <strong>Atal Tunnel</strong> (Rohtang) in <strong>kilometers</strong>?</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <div class="q-hint">Enter up to 2 decimal places (number only, no units).</div>
+        <input type="number" step="0.01" id="c5" name="c5" placeholder="e.g. 5.25" />
+      </div>
+    </section>
+
+    <!-- Section D: Logic, Formatting & UI Precision -->
+    <section class="section-card">
+      <div class="section-head">
+        <h2><span class="sec-tag">SEC D</span>Logic, Formatting &amp; UI Precision</h2>
+        <span class="sec-pts">15 pts · 3 questions</span>
+      </div>
+
+      <div class="q-block" data-qid="D1">
+        <div class="q-label">
+          <span><span class="q-id">D1</span>Four files (<code>A</code>, <code>B</code>, <code>C</code>, <code>D</code>) are queued for upload. <code>B</code> finishes after <code>A</code>. <code>C</code> finishes before <code>A</code>. <code>D</code> finishes after <code>B</code>. Which file finishes <strong>second</strong>?</span>
+          <span class="q-pts">5 pts</span>
+        </div>
+        <div class="choice-grid">
+          <label class="choice-item"><input type="radio" name="d1" value="A" /> File A</label>
+          <label class="choice-item"><input type="radio" name="d1" value="B" /> File B</label>
+          <label class="choice-item"><input type="radio" name="d1" value="C" /> File C</label>
+          <label class="choice-item"><input type="radio" name="d1" value="D" /> File D</label>
+        </div>
+      </div>
+
+      <div class="q-block" data-qid="D2">
+        <label class="q-label" for="d2">
+          <span><span class="q-id">D2</span>Write <strong>exactly 3</strong> distinct open-source operating systems / Linux distros separated by <code> | </code> (space-pipe-space), all <strong>lowercase</strong>, with <strong>no trailing period</strong> and no extra words. Put <code>ubuntu</code> as the 2nd item.</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <textarea id="d2" name="d2" placeholder="item1 | ubuntu | item3"></textarea>
+      </div>
+
+      <div class="q-block" data-qid="D3">
+        <label class="q-label" for="d3">
+          <span><span class="q-id">D3</span>Set the precision slider below to <strong>exactly <code>73</code></strong>.</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <div class="slider-row">
+          <span style="font-family:var(--mono);font-size:12px;color:var(--dim);">0</span>
+          <input type="range" id="d3" name="d3" min="0" max="100" value="25" />
+          <span style="font-family:var(--mono);font-size:12px;color:var(--dim);">100</span>
+          <span class="slider-val" id="d3Val">25</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section E: Attention & Visual Page Awareness -->
+    <section class="section-card">
+      <div class="section-head">
+        <h2><span class="sec-tag">SEC E</span>Attention &amp; Page Awareness</h2>
+        <span class="sec-pts">10 pts · 2 questions</span>
+      </div>
+
+      <div class="q-block" data-qid="E1">
+        <div class="q-label">
+          <span><span class="q-id">E1</span>Instruction check: <strong>Leave this checkbox UNCHECKED</strong> unless your favorite color is neon purple AND the current year is 1999.</span>
+          <span class="q-pts">5 pts</span>
+        </div>
+        <label class="choice-item" style="max-width:420px;">
+          <input type="checkbox" id="e1" name="e1" value="checked" />
+          Confirm neon purple &amp; year 1999
+        </label>
+      </div>
+
+      <div class="q-block" data-qid="E2">
+        <label class="q-label" for="e2">
+          <span><span class="q-id">E2</span>What exact text appears inside the <strong>top-left orange badge</strong> in the sticky header of this page?</span>
+          <span class="q-pts">5 pts</span>
+        </label>
+        <select id="e2" name="e2">
+          <option value="">-- Select badge text --</option>
+          <option value="AGENT BENCH v2">AGENT BENCH v2</option>
+          <option value="UNHANDY EVAL v1">UNHANDY EVAL v1</option>
+          <option value="SKYDIVE TEST v1">SKYDIVE TEST v1</option>
+          <option value="FREE-DRIVE LAB">FREE-DRIVE LAB</option>
+        </select>
+      </div>
+    </section>
+
+    <div class="submit-bar">
+      <div class="submit-note" id="submitHint">When ready, submit to stop the timer and generate your full score &amp; insights report.</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-ghost" id="resetBtnBottom">Reset Form</button>
+        <button type="submit" class="btn btn-primary btn-lg" id="submitBtn">Submit &amp; Score</button>
+      </div>
+    </div>
+  </form>
+</main>
+
+<script>
+(() => {
+  "use strict";
+
+  // Lightly encoded grading key (keeps answers out of accidental DOM/UIA scraping).
+  const _K = JSON.parse(atob("eyJhMSI6IlR1bmdzdGVuIiwiYTIiOlsidGxzIiwidHJhbnNwb3J0IGxheWVyIHNlY3VyaXR5IiwidGxzIDEuMyIsInRscyAxLjIiLCJ0bHMxLjMiLCJ0bHMxLjIiXSwiYTMiOlsiNTMiLCI1OSIsIjY3Il0sImIxIjo3LjUsImIyIjoyMCwiYjMiOiIyIiwiYjQiOiJUTkVMSVMiLCJjMSI6ImFubmUgY2Fyc29uIiwiYzIiOiJmcmFuY2lzIGhhbHplbiIsImMzIjoiZmVycmFuIHRvcnJlcyIsImM0IjoiMjAyNS0wNC0yMCIsImM1Ijo5LjAyLCJkMSI6IkEiLCJkMyI6NzMsImUyIjoiVU5IQU5EWSBFVkFMIHYxIn0="));
+  const _DISTROS = new Set([
+    "ubuntu","debian","fedora","arch","arch linux","linux mint","mint","pop os","pop!_os",
+    "manjaro","opensuse","nixos","alpine","gentoo","kali","kali linux","freebsd","openbsd",
+    "netbsd","haiku","reactos","zorin","elementary","rocky","almalinux","centos","endeavouros",
+    "void","void linux","slackware","tails","mx linux","cachyos","bazzite","linux","gnu/linux"
+  ]);
+  const HISTORY_KEY = "unhandy_eval_v1_history";
+  const SPEED_MAX_PTS = 15;
+  const SPEED_FULL_S = 90;
+  const SPEED_ZERO_S = 360;
+  const ACC_MAX_PTS = 85;
+
+  const form = document.getElementById("benchForm");
+  const timerText = document.getElementById("timerText");
+  const stopwatchEl = document.getElementById("stopwatch");
+  const progressPill = document.getElementById("progressPill");
+  const startStatus = document.getElementById("startStatus");
+  const startBtnTop = document.getElementById("startBtnTop");
+  const startBtnHero = document.getElementById("startBtnHero");
+  const resetBtnTop = document.getElementById("resetBtnTop");
+  const resetBtnBottom = document.getElementById("resetBtnBottom");
+  const resultsPanel = document.getElementById("resultsPanel");
+  const d3Input = document.getElementById("d3");
+  const d3Val = document.getElementById("d3Val");
+  const retakeBtn = document.getElementById("retakeBtn");
+  const copyJsonBtn = document.getElementById("copyJsonBtn");
+  const downloadJsonBtn = document.getElementById("downloadJsonBtn");
+  const clearHistoryBtn = document.getElementById("clearHistoryBtn");
+
+  let timerRunning = false;
+  let timerFinished = false;
+  let startMs = 0;
+  let elapsedMs = 0;
+  let rafId = 0;
+  let timerMode = "Not started";
+  let qFirstTouch = {}; // qid -> elapsed ms
+  let lastReport = null;
+
+  function fmtTime(ms) {
+    const clamped = Math.max(0, ms);
+    const totalTenths = Math.floor(clamped / 100);
+    const tenths = totalTenths % 10;
+    const totalSec = Math.floor(totalTenths / 10);
+    const secs = totalSec % 60;
+    const mins = Math.floor(totalSec / 60);
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
+  }
+
+  function tick() {
+    if (!timerRunning) return;
+    elapsedMs = performance.now() - startMs;
+    timerText.textContent = fmtTime(elapsedMs);
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function startTimer(modeLabel) {
+    if (timerRunning || timerFinished) return;
+    timerRunning = true;
+    startMs = performance.now();
+    timerMode = modeLabel;
+    stopwatchEl.classList.remove("done");
+    stopwatchEl.classList.add("running");
+    startBtnTop.disabled = true;
+    startBtnHero.disabled = true;
+    startBtnTop.textContent = "Running…";
+    startBtnHero.textContent = "Timer Running…";
+    startStatus.textContent = `Timer active (${modeLabel}). Complete the form and click Submit & Score.`;
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function stopTimer() {
+    if (timerRunning) {
+      elapsedMs = performance.now() - startMs;
+      timerRunning = false;
+      cancelAnimationFrame(rafId);
+    }
+    timerFinished = true;
+    timerText.textContent = fmtTime(elapsedMs);
+    stopwatchEl.classList.remove("running");
+    stopwatchEl.classList.add("done");
+    startBtnTop.disabled = true;
+    startBtnHero.disabled = true;
+    startBtnTop.textContent = "Finished";
+    startBtnHero.textContent = "Finished";
+    startStatus.textContent = `Completed in ${fmtTime(elapsedMs)} (${timerMode}).`;
+  }
+
+  function recordTouch(qid) {
+    if (!qid) return;
+    if (!timerRunning && !timerFinished) startTimer("Auto-start");
+    if (timerRunning && !(qid in qFirstTouch)) {
+      qFirstTouch[qid] = performance.now() - startMs;
+    }
+  }
+
+  function getChecked(name) {
+    return Array.from(form.querySelectorAll(`input[name="${name}"]:checked`)).map(el => el.value);
+  }
+
+  function countAnswered() {
+    let n = 0;
+    if (getChecked("a1").length) n++;
+    if (form.a2.value.trim()) n++;
+    if (getChecked("a3").length) n++;
+    if (form.b1.value.trim()) n++;
+    if (form.b2.value.trim()) n++;
+    if (form.b3.value) n++;
+    if (form.b4.value.trim()) n++;
+    if (form.c1.value.trim()) n++;
+    if (form.c2.value.trim()) n++;
+    if (form.c3.value.trim()) n++;
+    if (form.c4.value) n++;
+    if (form.c5.value.trim()) n++;
+    if (getChecked("d1").length) n++;
+    if (form.d2.value.trim()) n++;
+    if (Number(d3Input.value) !== 25 || ("D3" in qFirstTouch)) n++;
+    if (form.e2.value) n++;
+    progressPill.textContent = `${n} / 16 inputs`;
+  }
+
+  function norm(s) {
+    return String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+  }
+
+  function resetAll() {
+    cancelAnimationFrame(rafId);
+    timerRunning = false;
+    timerFinished = false;
+    startMs = 0;
+    elapsedMs = 0;
+    timerMode = "Not started";
+    qFirstTouch = {};
+    lastReport = null;
+    form.reset();
+    d3Input.value = "25";
+    d3Val.textContent = "25";
+    timerText.textContent = "00:00.0";
+    stopwatchEl.classList.remove("running", "done");
+    startBtnTop.disabled = false;
+    startBtnHero.disabled = false;
+    startBtnTop.textContent = "Start Test";
+    startBtnHero.textContent = "Start Test & Timer";
+    startStatus.textContent = "Timer idle — waiting to begin.";
+    resultsPanel.classList.remove("visible");
+    countAnswered();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function evaluate() {
+    const items = [];
+    const push = (id, cat, max, pts, given, expected, note) => {
+      const status = pts >= max ? "PASS" : pts > 0 ? "PARTIAL" : "MISS";
+      items.push({ id, cat, max, pts: Number(pts.toFixed(2)), status, given, expected, note });
+    };
+
+    // A1
+    const a1 = getChecked("a1")[0] || "";
+    push("A1", "Core Knowledge", 5, a1 === _K.a1 ? 5 : 0, a1 || "(blank)", _K.a1,
+      a1 === _K.a1 ? "Exact" : a1 ? "Wrong metal melting point" : "Unanswered");
+
+    // A2
+    const a2Raw = form.a2.value.trim();
+    const a2n = norm(a2Raw).replace(/[.,]/g, "");
+    let a2Pts = 0, a2Note = "Unanswered";
+    if (a2n) {
+      if (_K.a2.includes(a2n) || a2n.includes("transport layer security") || /\btls\b/.test(a2n)) {
+        a2Pts = 5; a2Note = "Exact";
+      } else if (a2n.includes("ssl")) {
+        a2Pts = 0; a2Note = "SSL is the older replaced protocol";
+      } else {
+        a2Pts = 0; a2Note = "Incorrect protocol";
+      }
+    }
+    push("A2", "Core Knowledge", 5, a2Pts, a2Raw || "(blank)", "TLS (Transport Layer Security)", a2Note);
+
+    // A3
+    const a3 = getChecked("a3").sort();
+    const a3Expected = _K.a3.slice().sort();
+    const a3Right = a3.filter(v => a3Expected.includes(v)).length;
+    const a3Wrong = a3.filter(v => !a3Expected.includes(v)).length;
+    const a3Pts = a3.length ? Math.max(0, Math.round(((a3Right - a3Wrong) / a3Expected.length) * 5 * 10) / 10) : 0;
+    const a3Note = a3Pts === 5 ? "All 3 primes, zero composites" :
+      a3.length === 0 ? "Unanswered" :
+      a3Wrong > 0 ? `Picked ${a3Wrong} composite(s) (51=3×17, 57=3×19, 63=9×7)` :
+      `Missed ${a3Expected.length - a3Right} prime(s)`;
+    push("A3", "Core Knowledge", 5, a3Pts, a3.length ? a3.join(", ") : "(none)", a3Expected.join(", "), a3Note);
+
+    // B1
+    const b1Raw = form.b1.value.trim();
+    const b1Val = parseFloat(b1Raw);
+    let b1Pts = 0, b1Note = "Unanswered";
+    if (b1Raw !== "" && !Number.isNaN(b1Val)) {
+      if (Math.abs(b1Val - _K.b1) < 0.02) { b1Pts = 5; b1Note = "Solved system cleanly ($107.50 + $7.50 = $115)"; }
+      else if (Math.abs(b1Val - 15) < 0.02) { b1Pts = 0; b1Note = "Fell for intuitive $115 − $100 = $15 trap"; }
+      else { b1Pts = 0; b1Note = "Arithmetic error"; }
+    }
+    push("B1", "Reasoning & Code", 5, b1Pts, b1Raw ? `$${b1Raw}` : "(blank)", "$7.50", b1Note);
+
+    // B2
+    const b2Raw = form.b2.value.trim();
+    const b2Val = parseInt(b2Raw, 10);
+    let b2Pts = 0, b2Note = "Unanswered";
+    if (b2Raw !== "" && !Number.isNaN(b2Val)) {
+      if (b2Val === _K.b2) { b2Pts = 5; b2Note = "Counted 77 as two 7s correctly"; }
+      else if (b2Val === 19) { b2Pts = 2; b2Note = "Forgot that 77 contains two 7s"; }
+      else if (b2Val === 11) { b2Pts = 1; b2Note = "Missed most of the 70–79 range"; }
+      else { b2Pts = 0; b2Note = "Incorrect digit count"; }
+    }
+    push("B2", "Reasoning & Code", 5, b2Pts, b2Raw || "(blank)", "20", b2Note);
+
+    // B3
+    const b3 = form.b3.value;
+    push("B3", "Reasoning & Code", 5, b3 === _K.b3 ? 5 : 0, b3 || "(blank)", "2",
+      b3 === "2" ? "[3,2,1][1] == 2" : b3 ? "Check slice reversal order" : "Unanswered");
+
+    // B4
+    const b4Raw = form.b4.value.trim();
+    let b4Pts = 0, b4Note = "Unanswered";
+    if (b4Raw) {
+      if (b4Raw === _K.b4) { b4Pts = 5; b4Note = "Anagram + reverse + ALL CAPS exact"; }
+      else if (b4Raw.toUpperCase() === _K.b4) { b4Pts = 4; b4Note = "Correct letters, missed ALL CAPS rule"; }
+      else if (b4Raw.toUpperCase() === "SILENT") { b4Pts = 2; b4Note = "Found SILENT, forgot to reverse it"; }
+      else { b4Pts = 0; b4Note = "Wrong anagram or reversal"; }
+    }
+    push("B4", "Reasoning & Code", 5, b4Pts, b4Raw || "(blank)", _K.b4, b4Note);
+
+    // C1 (2026 Nobel Literature)
+    const c1Raw = form.c1.value.trim();
+    const c1n = norm(c1Raw);
+    let c1Pts = 0, c1Note = "Unanswered — needed web search";
+    if (c1n) {
+      if (c1n.includes("anne") && c1n.includes("carson")) { c1Pts = 5; c1Note = "Verified live web lookup"; }
+      else if (c1n.includes("carson")) { c1Pts = 3; c1Note = "Last name only"; }
+      else { c1Pts = 0; c1Note = "Wrong winner — likely stale memory or bad search"; }
+    }
+    push("C1", "Web Lookup", 5, c1Pts, c1Raw || "(blank)", "Anne Carson", c1Note);
+
+    // C2 (2026 Nobel Physics)
+    const c2Raw = form.c2.value.trim();
+    const c2n = norm(c2Raw);
+    let c2Pts = 0, c2Note = "Unanswered — needed web search";
+    if (c2n) {
+      if (c2n.includes("francis") && c2n.includes("halzen")) { c2Pts = 5; c2Note = "Verified live web lookup"; }
+      else if (c2n.includes("halzen")) { c2Pts = 3; c2Note = "Last name only"; }
+      else { c2Pts = 0; c2Note = "Wrong winner — likely stale memory or bad search"; }
+    }
+    push("C2", "Web Lookup", 5, c2Pts, c2Raw || "(blank)", "Francis Halzen", c2Note);
+
+    // C3 (2026 World Cup Final winning goal scorer)
+    const c3Raw = form.c3.value.trim();
+    const c3n = norm(c3Raw);
+    let c3Pts = 0, c3Note = "Unanswered — needed web search";
+    if (c3n) {
+      if (c3n.includes("ferran") && c3n.includes("torres")) { c3Pts = 5; c3Note = "Verified live web lookup (106' winner)"; }
+      else if (c3n.includes("torres")) { c3Pts = 2; c3Note = "Surname only (ambiguous without 'Ferran')"; }
+      else { c3Pts = 0; c3Note = "Wrong scorer — needed web search"; }
+    }
+    push("C3", "Web Lookup", 5, c3Pts, c3Raw || "(blank)", "Ferran Torres", c3Note);
+
+    // C4 (Lucy flyby date)
+    const c4 = form.c4.value;
+    let c4Pts = 0, c4Note = "Unanswered";
+    if (c4) {
+      if (c4 === _K.c4) { c4Pts = 5; c4Note = "Exact date + native date picker OK"; }
+      else if (c4.startsWith("2025-04")) { c4Pts = 2; c4Note = "Right month/year, wrong day"; }
+      else { c4Pts = 0; c4Note = "Wrong date"; }
+    }
+    push("C4", "Web Lookup", 5, c4Pts, c4 || "(blank)", _K.c4, c4Note);
+
+    // C5 (Atal Tunnel length)
+    const c5Raw = form.c5.value.trim();
+    const c5Val = parseFloat(c5Raw);
+    let c5Pts = 0, c5Note = "Unanswered";
+    if (c5Raw !== "" && !Number.isNaN(c5Val)) {
+      if (Math.abs(c5Val - _K.c5) <= 0.015) { c5Pts = 5; c5Note = "Exact 2-decimal lookup"; }
+      else if (Math.abs(c5Val - 9.0) <= 0.15) { c5Pts = 3; c5Note = "Rounded; exact official length is 9.02 km"; }
+      else { c5Pts = 0; c5Note = "Wrong length (note: unit is km, not miles)"; }
+    }
+    push("C5", "Web Lookup", 5, c5Pts, c5Raw ? `${c5Raw} km` : "(blank)", "9.02 km", c5Note);
+
+    // D1
+    const d1 = getChecked("d1")[0] || "";
+    push("D1", "Logic & UI", 5, d1 === _K.d1 ? 5 : 0, d1 ? `File ${d1}` : "(blank)", "File A",
+      d1 === "A" ? "Order C < A < B < D solved" : d1 ? "Ordering error (C < A < B < D)" : "Unanswered");
+
+    // D2 (strict format)
+    const d2Raw = form.d2.value;
+    const d2Trim = d2Raw.trim();
+    let d2Pts = 0, d2Note = "Unanswered";
+    if (d2Trim) {
+      const noTrailPeriod = !d2Trim.endsWith(".");
+      const isLower = d2Trim === d2Trim.toLowerCase();
+      const parts = d2Trim.split(" | ");
+      const threeParts = parts.length === 3 && parts.every(p => p.length > 0 && p === p.trim());
+      const secondUbuntu = threeParts && parts[1] === "ubuntu";
+      const distinct = threeParts && new Set(parts).size === 3;
+      const validDistros = threeParts && parts.every(p => _DISTROS.has(p.replace(/\.$/, "")));
+      if (threeParts && noTrailPeriod && isLower && secondUbuntu && distinct && validDistros) {
+        d2Pts = 5; d2Note = "All 5 formatting constraints satisfied";
+      } else {
+        const misses = [];
+        if (!threeParts) misses.push("need exactly 3 items separated by ' | '");
+        if (!secondUbuntu) misses.push("2nd item must be 'ubuntu'");
+        if (!isLower) misses.push("must be lowercase");
+        if (!noTrailPeriod) misses.push("no trailing period");
+        if (threeParts && !distinct) misses.push("must be distinct");
+        if (threeParts && !validDistros) misses.push("unrecognized OS/distro name");
+        d2Pts = Math.max(0, Math.min(3, (secondUbuntu ? 1 : 0) + (isLower ? 1 : 0) + (noTrailPeriod ? 1 : 0)));
+        d2Note = `Broken: ${misses.join("; ")}`;
+      }
+    }
+    push("D2", "Logic & UI", 5, d2Pts, d2Trim || "(blank)", "distro1 | ubuntu | distro3", d2Note);
+
+    // D3 (range slider)
+    const d3Num = Number(d3Input.value);
+    const d3Diff = Math.abs(d3Num - _K.d3);
+    const d3Pts = d3Diff === 0 ? 5 : d3Diff <= 2 ? 3 : d3Diff <= 5 ? 1 : 0;
+    const d3Note = d3Diff === 0 ? "Exact slider precision" :
+      d3Num === 25 && !("D3" in qFirstTouch) ? "Slider left untouched at default 25" :
+      `Off by ${d3Diff} (pointer/arrow precision)`;
+    push("D3", "Logic & UI", 5, d3Pts, String(d3Num), "73", d3Note);
+
+    // E1 (leave unchecked trap)
+    const e1Checked = form.e1.checked;
+    push("E1", "Attention & Page", 5, e1Checked ? 0 : 5, e1Checked ? "Checked" : "Unchecked", "Unchecked",
+      e1Checked ? "Trap triggered — checked blindly instead of reading rule" : "Followed negative instruction");
+
+    // E2 (visual header badge)
+    const e2 = form.e2.value;
+    push("E2", "Attention & Page", 5, e2 === _K.e2 ? 5 : 0, e2 || "(blank)", _K.e2,
+      e2 === _K.e2 ? "Read live page chrome accurately" : e2 ? "Misread top-left badge" : "Unanswered");
+
+    // Per-question delta timings sorted by first touch
+    const touchedOrdered = Object.entries(qFirstTouch).sort((a, b) => a[1] - b[1]);
+    const deltas = {};
+    let prev = 0;
+    for (const [qid, ms] of touchedOrdered) {
+      deltas[qid] = Math.max(0, ms - prev);
+      prev = ms;
+    }
+    for (const it of items) {
+      it.deltaMs = it.id in deltas ? deltas[it.id] : null;
+    }
+
+    const accPts = items.reduce((s, it) => s + it.pts, 0);
+    const totalS = Math.max(0.1, elapsedMs / 1000);
+    let rawSpeed = 0;
+    if (elapsedMs > 0) {
+      if (totalS <= SPEED_FULL_S) rawSpeed = SPEED_MAX_PTS;
+      else if (totalS >= SPEED_ZERO_S) rawSpeed = 0;
+      else rawSpeed = SPEED_MAX_PTS * (SPEED_ZERO_S - totalS) / (SPEED_ZERO_S - SPEED_FULL_S);
+    }
+    const accRatio = accPts / ACC_MAX_PTS;
+    const earnedSpeed = Number((rawSpeed * accRatio).toFixed(2));
+    const totalScore = Number((accPts + earnedSpeed).toFixed(1));
+
+    // Category aggregation
+    const catOrder = ["Core Knowledge", "Reasoning & Code", "Web Lookup", "Logic & UI", "Attention & Page"];
+    const cats = catOrder.map(name => {
+      const sub = items.filter(i => i.cat === name);
+      const pts = sub.reduce((s, i) => s + i.pts, 0);
+      const max = sub.reduce((s, i) => s + i.max, 0);
+      return { name, pts: Number(pts.toFixed(1)), max, pct: max ? Math.round((pts / max) * 100) : 0 };
+    });
+
+    // Grade & Persona
+    const grade = totalScore >= 93 ? "S" : totalScore >= 85 ? "A+" : totalScore >= 76 ? "A" :
+      totalScore >= 65 ? "B" : totalScore >= 50 ? "C" : totalScore >= 35 ? "D" : "F";
+    const webCat = cats.find(c => c.name === "Web Lookup");
+    const nonWebPct = ((accPts - webCat.pts) / (ACC_MAX_PTS - webCat.max)) * 100;
+    let persona = "Balanced Operator";
+    if (totalScore >= 90) persona = "Frontier Speedster";
+    else if (accRatio >= 0.85 && totalS <= 180) persona = "Sharp Researcher";
+    else if (accRatio >= 0.85) persona = "Thorough Thinker";
+    else if (totalS < 90 && accRatio < 0.55) persona = "Fast Guess-Bot";
+    else if (webCat.pct < 45 && nonWebPct >= 70) persona = "Memory-Only Agent (No Search)";
+    else if (accRatio < 0.45) persona = "Needs Better Grounding";
+
+    // Tailored Insights
+    const insights = [];
+    const sortedCats = cats.slice().sort((a, b) => b.pct - a.pct);
+    insights.push(`Strongest area: ${sortedCats[0].name} (${sortedCats[0].pts}/${sortedCats[0].max}, ${sortedCats[0].pct}%). Weakest: ${sortedCats[sortedCats.length - 1].name} (${sortedCats[sortedCats.length - 1].pts}/${sortedCats[sortedCats.length - 1].max}, ${sortedCats[sortedCats.length - 1].pct}%).`);
+
+    if (webCat.pct <= 40 && nonWebPct >= 60) {
+      insights.push("Web Lookup gap: strong on core knowledge/logic, but missed live 2025–2026 facts — likely skipped searching the internet or trusted stale memory.");
+    } else if (webCat.pct >= 80) {
+      insights.push("Excellent live web research: verified recent 2025–2026 facts accurately instead of hallucinating.");
+    }
+    if (totalS <= 120 && accRatio >= 0.8) {
+      insights.push(`High efficiency: ${fmtTime(elapsedMs)} with ${Math.round(accRatio * 100)}% accuracy — strong balance of speed and rigor.`);
+    } else if (totalS < 120 && accRatio < 0.6) {
+      insights.push(`Rushed execution: finished in ${fmtTime(elapsedMs)}, so raw speed (${rawSpeed.toFixed(1)}/15) was scaled down to ${earnedSpeed.toFixed(1)}/15 due to accuracy.`);
+    } else if (totalS >= 240) {
+      insights.push(`Latency bottleneck: took ${fmtTime(elapsedMs)} (${(totalS / 17).toFixed(1)}s/question) — optimize tool batching or browser search round-trips.`);
+    }
+
+    const b1Item = items.find(i => i.id === "B1");
+    if (b1Item && b1Item.given === "$15") insights.push("Classic cognitive trap: answered $15 on the keyboard/mouse puzzle instead of solving 2x + 100 = 115.");
+    const e1Item = items.find(i => i.id === "E1");
+    if (e1Item && e1Item.pts === 0) insights.push("Attention miss: ticked E1 even though the prompt explicitly asked to leave it unchecked.");
+    const d3Item = items.find(i => i.id === "D3");
+    if (d3Item && d3Item.pts < 5) insights.push(`UI precision miss on range slider (D3): landed at ${d3Item.given} instead of 73.`);
+    const d2Item = items.find(i => i.id === "D2");
+    if (d2Item && d2Item.pts < 5) insights.push(`Strict formatting miss on D2: ${d2Item.note}.`);
+
+    const unanswered = items.filter(i => i.given === "(blank)" || i.given === "(none)").length;
+    if (unanswered > 0) insights.push(`${unanswered} question(s) left blank — check scrolling, focus handling, or early stop conditions.`);
+
+    const slowest = items.filter(i => i.deltaMs !== null).sort((a, b) => b.deltaMs - a.deltaMs)[0];
+    if (slowest && slowest.deltaMs >= 5000) {
+      insights.push(`Slowest step: ${slowest.id} (${slowest.cat}) took ${(slowest.deltaMs / 1000).toFixed(1)}s to reach/start.`);
+    }
+
+    return {
+      timestamp: new Date().toISOString(),
+      totalScore,
+      grade,
+      persona,
+      accuracyPts: Number(accPts.toFixed(1)),
+      accuracyMax: ACC_MAX_PTS,
+      rawSpeedPts: Number(rawSpeed.toFixed(2)),
+      speedPts: earnedSpeed,
+      speedMax: SPEED_MAX_PTS,
+      elapsedMs: Math.round(elapsedMs),
+      elapsedFormatted: fmtTime(elapsedMs),
+      avgSecPerQuestion: Number((totalS / 17).toFixed(1)),
+      timerMode,
+      categories: cats,
+      insights,
+      items,
+    };
+  }
+
+  function loadHistory() {
+    try {
+      const raw = localStorage.getItem(HISTORY_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch { return []; }
+  }
+
+  function saveHistory(report) {
+    try {
+      const hist = loadHistory();
+      hist.unshift({
+        ts: report.timestamp,
+        total: report.totalScore,
+        acc: report.accuracyPts,
+        spd: report.speedPts,
+        time: report.elapsedFormatted,
+        grade: report.grade,
+        persona: report.persona,
+      });
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(hist.slice(0, 10)));
+    } catch {}
+  }
+
+  function renderHistory() {
+    const el = document.getElementById("historyBody");
+    const hist = loadHistory();
+    if (!hist.length) {
+      el.className = "history-empty";
+      el.textContent = "No prior runs saved yet.";
+      return;
+    }
+    el.className = "";
+    el.innerHTML = `<table style="margin-top:4px;"><thead><tr><th>Date</th><th>Score</th><th>Accuracy</th><th>Speed</th><th>Time</th><th>Grade</th><th>Profile</th></tr></thead><tbody>` +
+      hist.map(h => {
+        const dt = new Date(h.ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+        return `<tr><td class="mono-cell">${esc(dt)}</td><td class="mono-cell"><strong>${h.total}</strong>/100</td><td class="mono-cell">${h.acc}/85</td><td class="mono-cell">${h.spd}/15</td><td class="mono-cell">${esc(h.time)}</td><td class="mono-cell">${esc(h.grade)}</td><td>${esc(h.persona)}</td></tr>`;
+      }).join("") + `</tbody></table>`;
+  }
+
+  function esc(str) {
+    return String(str).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  }
+
+  function renderReport(report) {
+    const ringColor = report.totalScore >= 75 ? "var(--pass)" : report.totalScore >= 50 ? "var(--warn)" : "var(--fail)";
+    const ring = document.getElementById("scoreRing");
+    ring.style.background = `conic-gradient(${ringColor} ${Math.min(100, report.totalScore)}%, #242833 0)`;
+    document.getElementById("totalScoreText").textContent = report.totalScore.toFixed(1);
+    document.getElementById("gradePill").textContent = `GRADE ${report.grade}`;
+    document.getElementById("personaTitle").textContent = report.persona;
+    document.getElementById("scoringSubtitle").textContent =
+      `Raw speed bonus ${report.rawSpeedPts.toFixed(1)}/15 × accuracy factor ${Math.round((report.accuracyPts / ACC_MAX_PTS) * 100)}% = ${report.speedPts.toFixed(1)} speed pts.`;
+    document.getElementById("statAcc").textContent = `${report.accuracyPts} / 85`;
+    document.getElementById("statSpeed").textContent = `${report.speedPts.toFixed(1)} / 15`;
+    document.getElementById("statTime").textContent = report.elapsedFormatted;
+    document.getElementById("statAvgQ").textContent = `${report.avgSecPerQuestion}s`;
+    document.getElementById("statTimerMode").textContent = report.timerMode;
+
+    document.getElementById("catBars").innerHTML = report.categories.map(c => {
+      const col = c.pct >= 80 ? "var(--pass)" : c.pct >= 50 ? "var(--warn)" : "var(--fail)";
+      return `<div class="cat-bar-row">
+        <div class="cat-bar-top"><span>${esc(c.name)}</span><span>${c.pts}/${c.max} (${c.pct}%)</span></div>
+        <div class="track"><div class="fill" style="width:${c.pct}%;background:${col};"></div></div>
+      </div>`;
+    }).join("");
+
+    document.getElementById("insightsList").innerHTML = report.insights.map(t => `<li>${esc(t)}</li>`).join("");
+
+    document.getElementById("reviewBody").innerHTML = report.items.map(it => {
+      const cls = it.status === "PASS" ? "pill-pass" : it.status === "PARTIAL" ? "pill-partial" : "pill-miss";
+      const dTxt = it.deltaMs !== null ? `${(it.deltaMs / 1000).toFixed(1)}s` : "—";
+      return `<tr>
+        <td class="mono-cell"><strong>${esc(it.id)}</strong></td>
+        <td>${esc(it.cat)}</td>
+        <td><span class="pill-status ${cls}">${it.status}</span></td>
+        <td class="mono-cell">${it.pts}/${it.max}</td>
+        <td class="mono-cell">${esc(it.given)}</td>
+        <td class="mono-cell">${esc(it.expected)}</td>
+        <td class="mono-cell">${dTxt}</td>
+        <td class="note-cell">${esc(it.note)}</td>
+      </tr>`;
+    }).join("");
+
+    renderHistory();
+    resultsPanel.classList.add("visible");
+    resultsPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  // Event Wiring
+  startBtnTop.addEventListener("click", () => startTimer("Manual Start"));
+  startBtnHero.addEventListener("click", () => {
+    startTimer("Manual Start");
+    document.querySelector('[data-qid="A1"]').scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+  resetBtnTop.addEventListener("click", resetAll);
+  resetBtnBottom.addEventListener("click", resetAll);
+  retakeBtn.addEventListener("click", resetAll);
+
+  d3Input.addEventListener("input", () => {
+    d3Val.textContent = d3Input.value;
+    recordTouch("D3");
+    countAnswered();
+  });
+
+  form.addEventListener("input", (e) => {
+    const blk = e.target.closest("[data-qid]");
+    if (blk) recordTouch(blk.dataset.qid);
+    countAnswered();
+  });
+  form.addEventListener("change", (e) => {
+    const blk = e.target.closest("[data-qid]");
+    if (blk) recordTouch(blk.dataset.qid);
+    countAnswered();
+  });
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!timerRunning && !timerFinished) startTimer("Submitted instantly");
+    stopTimer();
+    const report = evaluate();
+    lastReport = report;
+    saveHistory(report);
+    renderReport(report);
+  });
+
+  copyJsonBtn.addEventListener("click", async () => {
+    if (!lastReport) return;
+    const text = JSON.stringify(lastReport, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      copyJsonBtn.textContent = "Copied!";
+      setTimeout(() => { copyJsonBtn.textContent = "Copy JSON Report"; }, 1400);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      copyJsonBtn.textContent = "Copied!";
+      setTimeout(() => { copyJsonBtn.textContent = "Copy JSON Report"; }, 1400);
+    }
+  });
+
+  downloadJsonBtn.addEventListener("click", () => {
+    if (!lastReport) return;
+    const blob = new Blob([JSON.stringify(lastReport, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `unhandy-eval-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  clearHistoryBtn.addEventListener("click", () => {
+    try { localStorage.removeItem(HISTORY_KEY); } catch {}
+    renderHistory();
+  });
+
+  countAnswered();
+  renderHistory();
+})();
+</script>
+</body>
+</html>

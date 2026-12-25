@@ -509,9 +509,9 @@ class DecisionVerifier:
         """
         if not self._enabled:
             return DecisionResult(
-                completed=True,
-                task_finished=True,
-                completed_prob=1.0,
+                completed=False,
+                task_finished=False,
+                completed_prob=0.0,
                 blocker_prob=0.0,
                 latency_ms=0.0,
                 reason="Verifier disabled (OFF)",
@@ -519,9 +519,9 @@ class DecisionVerifier:
             )
         if (not self._api_key and not self._subq_api_key and not self._openrouter_api_key) or not image_b64:
             return DecisionResult(
-                completed=True,
-                task_finished=True,
-                completed_prob=1.0,
+                completed=False,
+                task_finished=False,
+                completed_prob=0.0,
                 blocker_prob=0.0,
                 latency_ms=0.0,
                 reason="Verifier skipped (missing API key or image)",
@@ -562,9 +562,9 @@ class DecisionVerifier:
                 answers, used_model, ms, _, used_fallback = self.decide(
                     [image_b64], context_text, questions, timeout=10.0
                 )
-            comp_p = float(answers.get("task_completed", {}).get("noul", 0.0))
-            block_p = float(answers.get("visible_blocker", {}).get("noul", 0.0))
-            done = (comp_p >= 0.62) and (block_p < 0.65)
+            comp_p = float(answers['task_completed']['noul'])
+            block_p = float(answers['visible_blocker']['noul'])
+            done = 0.62 <= comp_p <= 1 and 0 <= block_p < 0.65
             fb_tag = f" [{used_model}]" if used_fallback else ""
             reason = (
                 f"Verified done{fb_tag} (done={comp_p:.2f}, blocker={block_p:.2f}, {ms:.0f}ms)"
@@ -582,12 +582,12 @@ class DecisionVerifier:
             )
         except Exception as exc:
             return DecisionResult(
-                completed=True,
-                task_finished=True,
+                completed=False,
+                task_finished=False,
                 completed_prob=0.0,
                 blocker_prob=0.0,
                 latency_ms=0.0,
-                reason=f"Verifier error ({type(exc).__name__}); allowed completion",
+                reason=f"Verifier error ({type(exc).__name__}); completion unverified",
                 model=self._model,
                 error=str(exc),
             )

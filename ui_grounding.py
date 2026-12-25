@@ -154,6 +154,91 @@ class UIAScanner:
         with self._lock:
             return list(self._elements), self._screen_size
 
+    def get_foreground_target_info(self) -> tuple[int, str]:
+        """Return (hwnd, title) for the current non-overlay target foreground window."""
+        hwnd = _get_target_hwnd(self._exclude_hwnd)
+        if not hwnd:
+            return 0, ""
+        return int(hwnd), _window_title(int(hwnd))
+
+    def scan_vocab_texts(self, max_items: int = 180) -> tuple[int, str, list[str]]:
+        """Collect visible UIA text/label strings from the active window for STT vocabulary.
+
+        Runs independently from `_scan_once()` so visual clicking snapshot size and latency
+        are completely unaffected. Password controls and offscreen nodes are skipped.
+        """
+        fg_hwnd = _get_target_hwnd(self._exclude_hwnd)
+        fg_title = _window_title(fg_hwnd) if fg_hwnd else ""
+        if not fg_hwnd:
+            return 0, "", []
+
+        collected: list[str] = []
+        seen: set[str] = set()
+
+        def _push(raw: str) -> None:
+            if not raw:
+                return
+            clean = " ".join(raw.replace("\r", " ").replace("\n", " ").split()).strip()
+            if len(clean) < 2 or len(clean) > 160:
+                return
+            key = clean.lower()
+            if key in seen:
+                return
+            seen.add(key)
+            collected.append(clean)
+
+        # Always include the foreground window title first.
+        _push(fg_title)
+
+        # Also harvest already-cached interactive element names (0 ms, no extra COM calls).
+        with self._lock:
+            cached = list(self._elements)
+        for el in cached:
+            if el.name:
+                _push(el.name)
+            if len(collected) >= max_items:
+                return int(fg_hwnd), fg_title, collected[:max_items]
+
+        # Lightweight COM scan for non-interactive visible text nodes (titles, labels, headers, docs).
+        try:
+            with auto.UIAutomationInitializerInThread():
+                uia = auto.uiautomation._AutomationClient.instance().IUIAutomation
+                root = uia.ElementFromHandle(fg_hwnd)
+                if root is None:
+                    return int(fg_hwnd), fg_title, collected[:max_items]
+                text_types = [
+                    auto.ControlType.TextControl,
+                    auto.ControlType.HeaderItemControl,
+                    auto.ControlType.TitleBarControl,
+                    auto.ControlType.DataItemControl,
+                    auto.ControlType.DocumentControl,
+                ]
+                conds = [uia.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty, t) for t in text_types]
+                cond = conds[0]
+                for c in conds[1:]:
+                    cond = uia.CreateOrCondition(cond, c)
+                not_off = uia.CreatePropertyCondition(auto.PropertyId.IsOffscreenProperty, False)
+                final_cond = uia.CreateAndCondition(cond, not_off)
+                arr = root.FindAll(4, final_cond)  # 4 = TreeScope_Descendants
+                if arr:
+                    limit = min(int(arr.Length), max_items * 2)
+                    for i in range(limit):
+                        if len(collected) >= max_items:
+                            break
+                        try:
+                            el = arr.GetElement(i)
+                            if bool(el.CurrentIsPassword):
+                                continue
+                            name = (el.CurrentName or "").strip()
+                            if name:
+                                _push(name)
+                        except Exception:
+                            continue
+        except Exception:
+            pass
+
+        return int(fg_hwnd), fg_title, collected[:max_items]
+
     def get_by_id(self, element_id: int) -> Optional[UIElement]:
         """Return the UIElement matching 1-based element_id from the latest snapshot."""
         with self._lock:

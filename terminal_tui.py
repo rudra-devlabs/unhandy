@@ -443,7 +443,9 @@ class TerminalTUI:
         line1.append(eff, style=eff_style)
 
         line1.append("  Verifier: ", style="dim")
-        if st.get("verifier_enabled", True):
+        if st.get('backend') == 'gemini':
+            line1.append('Task ledger', style='bold green')
+        elif st.get("verifier_enabled", True):
             line1.append("ON (dec-2)", style="bold green")
         else:
             line1.append("OFF", style="bold red")

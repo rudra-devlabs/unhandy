@@ -68,7 +68,7 @@ def apply_cursors(shine: bool = False) -> None:
         "Hand": str(arrow),
     }
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, "Unhandy Chrome")
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, "Unhandy Matte")
         for role, path_str in mapping.items():
             winreg.SetValueEx(key, role, 0, winreg.REG_EXPAND_SZ, path_str)
     _reload_cursors()

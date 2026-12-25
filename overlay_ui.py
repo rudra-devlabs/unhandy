@@ -6,14 +6,9 @@ Microsoft Edge WebView2 (`DefaultBackgroundColor = Color.Transparent`),
 eliminating the WinForms GDI redirection surface (`(240,240,240)` / white box)
 across initial creation, dynamic resizes, moves, and show/hide cycles.
 
-Three independent always-on-top, capture-excluded (`WDA_EXCLUDEFROMCAPTURE`) windows:
-1. Top-center AI Response Box: pinned to the top-center zone regardless of pill
-   position; click-through (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`,
-   `WM_NCHITTEST -> HTTRANSPARENT`, WebView2 `Enabled = False`), circulating
-   blurred rainbow neon border, italic serif typewriter reveal, auto-growing height.
-2. Bottom draggable Control Pill + Collapsible Chatbox: switches between Gemini 4
-   Live and compact Qwen 4 35B controls while preserving target window focus.
-3. Pre-warmed Target Ring reticle: flashes at clicked screen coordinates.
+The top status and transcript share a click-through surface. Only Stop has a
+native, non-activating mouse target. The bottom controller clips its input
+region to the animated prompt. A separate reticle follows agent actions.
 """
 
 from __future__ import annotations
@@ -31,6 +26,7 @@ from typing import Callable, Optional
 
 import clr
 import webview
+from unhandy_assets import with_typewriter
 
 clr.AddReference("System")
 clr.AddReference("System.Drawing")
@@ -56,6 +52,7 @@ from Microsoft.Web.WebView2.WinForms import CoreWebView2CreationProperties, WebV
 _GLASS_CS = r"""
 using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -81,7 +78,25 @@ public class TrueGlassForm : Form {
     }
 
     protected override bool ShowWithoutActivation {
-        get { return ClickThrough; }
+        get { return true; }
+    }
+
+    // The WebView stays fixed while its contents expand. Clip the HWND too:
+    // transparent CSS pixels would otherwise eat clicks in the application below.
+    public void ClipToPrompt(int x, int y, int width, int height, int radius) {
+        if (width <= 0 || height <= 0) {
+            this.Region = new Region(Rectangle.Empty);
+            return;
+        }
+        int d = Math.Min(2 * radius, Math.Min(width, height));
+        using (GraphicsPath p = new GraphicsPath()) {
+            p.AddArc(x, y, d, d, 180, 90);
+            p.AddArc(x+width-d, y, d, d, 270, 90);
+            p.AddArc(x+width-d, y+height-d, d, d, 0, 90);
+            p.AddArc(x, y+height-d, d, d, 90, 90);
+            p.CloseFigure();
+            this.Region = new Region(p);
+        }
     }
 
     protected override CreateParams CreateParams {
@@ -123,6 +138,37 @@ public class TrueGlassForm : Form {
 public class TrueGlassClickThroughForm : TrueGlassForm {
     protected override bool ClickThrough { get { return true; } }
 }
+
+// Child WebView HWNDs capture mouse input themselves. Keep the entire status
+// WebView transparent to input, with a single sibling over its Stop glyph.
+public class StopTarget : Form {
+    public StopTarget() {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        Cursor = Cursors.Hand;
+        Text = AccessibleName = "Stop agent";
+        AccessibleRole = AccessibleRole.PushButton;
+        BackColor = Color.Black;
+        Opacity = 1.0 / 255.0; // Zero-alpha layered windows are click-through.
+    }
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams {
+        get {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= 0x08000080; // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+            return cp;
+        }
+    }
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x0021) { // WM_MOUSEACTIVATE
+            m.Result = (IntPtr)3; // MA_NOACTIVATE, deliver the click
+            return;
+        }
+        base.WndProc(ref m);
+    }
+}
 """
 
 
@@ -138,10 +184,10 @@ def _compile_glass_forms():
         msgs = "; ".join(str(e) for e in res.Errors)
         raise RuntimeError(f"Failed to compile TrueGlassForm: {msgs}")
     asm = res.CompiledAssembly
-    return asm.GetType("TrueGlassForm"), asm.GetType("TrueGlassClickThroughForm")
+    return asm.GetType("TrueGlassForm"), asm.GetType("TrueGlassClickThroughForm"), asm.GetType("StopTarget")
 
 
-_TrueGlassFormType, _TrueGlassClickThroughFormType = _compile_glass_forms()
+_TrueGlassFormType, _TrueGlassClickThroughFormType, _StopTargetType = _compile_glass_forms()
 
 
 # ---------------------------------------------------------------------------
@@ -154,8 +200,6 @@ MOD_NOREPEAT = 0x4000
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
 VK_SPACE = 0x20
-WH_MOUSE_LL = 14
-LLMHF_INJECTED = 0x00000001
 
 HOTKEYS = [
     (1, MOD_ALT | MOD_NOREPEAT, VK_SPACE, "chat"),
@@ -164,21 +208,6 @@ HOTKEYS = [
     (5, MOD_ALT | MOD_NOREPEAT, ord("Q"), "quit"),
     (10, MOD_ALT | MOD_NOREPEAT, ord("R"), "toggle_actions"),
 ]
-
-
-class _MSLLHOOKSTRUCT(ctypes.Structure):
-    _fields_ = [
-        ("pt", ctypes.wintypes.POINT),
-        ("mouseData", ctypes.wintypes.DWORD),
-        ("flags", ctypes.wintypes.DWORD),
-        ("time", ctypes.wintypes.DWORD),
-        ("dwExtraInfo", ctypes.c_size_t),
-    ]
-
-
-_MOUSE_HOOK_PROC = ctypes.WINFUNCTYPE(
-    ctypes.c_ssize_t, ctypes.c_int, ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM
-)
 
 
 def _win32_activate_hwnd(hwnd: int) -> None:
@@ -207,8 +236,15 @@ def _win32_activate_hwnd(hwnd: int) -> None:
         pass
 
 
+def _exclude_capture_enabled() -> bool:
+    raw = os.environ.get("SHOW_OVERLAY_IN_CAPTURE", "").strip().lower()
+    return raw not in ("1", "true", "yes", "on")
+
+
 def _win32_exclude_capture(hwnd: int) -> None:
     if sys.platform != "win32" or not hwnd:
+        return
+    if not _exclude_capture_enabled():
         return
     try:
         ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
@@ -267,927 +303,567 @@ def _win32_restore_focus(target_hwnd: int, blocked_hwnds: set[int]) -> None:
 # HTML / CSS / JS templates (using native WebView2 postMessage bridge)
 # ---------------------------------------------------------------------------
 
-_BOX_HTML = r"""<!DOCTYPE html>
+_BOX_HTML = r"""<!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8" />
+<meta charset="utf-8">
 <style>
-  @font-face {
-    font-family: "Fraunces";
-    src: url("__FRAUNCES_ITALIC_DATA_URI__") format("woff2");
-    font-style: italic;
-    font-weight: 400 700;
-    font-display: block;
-  }
   * { box-sizing: border-box; }
-  html, body {
-    margin: 0;
-    padding: 0;
-    width: 100%;
-    height: 100%;
-    background: transparent !important;
-    overflow: hidden;
-    user-select: none;
+  html, body { margin: 0; overflow: hidden; background: transparent; user-select: none; }
+  body {
+    --ink: #101012;
+    --paper: #242426;
+    --ease: cubic-bezier(.18,.84,.22,1);
+    font: 400 15px/22px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    color: #f6f6f7;
     pointer-events: none;
   }
-  .stage {
-    position: relative;
-    width: 100%;
-    padding: 0 24px 28px 24px;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-  }
-  .notch-wrap {
-    position: relative;
-    display: inline-flex;
-    align-items: stretch;
-    justify-content: center;
-    max-width: 100%;
-    min-width: 170px;
-    opacity: 0;
-    transform: translateY(-108%);
-    transition:
-      opacity 0.22s ease,
-      transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
-    filter:
-      drop-shadow(0 12px 24px rgba(0, 0, 0, 0.46))
-      drop-shadow(0 4px 16px rgba(255, 80, 23, 0.28));
-    will-change: transform, opacity;
-  }
-  .notch-wrap.visible {
-    opacity: 1;
-    transform: translateY(0);
-  }
-  .notch-svg {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 100%;
-    overflow: visible;
-    pointer-events: none;
-    z-index: 0;
-  }
-  .notch-content {
-    position: relative;
-    z-index: 2;
-    padding: 5px 30px 8px 30px;
-    min-height: 32px;
-    max-width: min(560px, calc(100vw - 96px));
-    max-height: 240px;
+  #stage {
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 1px;
-  }
-  .badge {
-    display: none;
-    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-    font-size: 9px;
-    font-weight: 800;
-    letter-spacing: 0.11em;
-    text-transform: uppercase;
-    color: #ff6b2f;
-    background: #09090b;
-    padding: 2px 7px;
-    border-radius: 999px;
-    line-height: 1.2;
-    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.32);
-  }
-  .notch-wrap.notice .badge { display: inline-block; }
-  .card-text {
-    width: 100%;
-    font-family: "Fraunces", "Palatino Linotype", "Book Antiqua", Georgia, serif;
-    font-style: italic;
-    font-size: 16px;
-    font-weight: 600;
-    line-height: 1.24;
-    letter-spacing: -0.005em;
-    font-variation-settings: "SOFT" 100, "WONK" 1;
-    color: #09090b;
-    text-align: center;
-    white-space: pre-wrap;
-    word-break: break-word;
-    max-height: 214px;
-    overflow-y: auto;
-    scrollbar-width: none;
-    text-shadow: 0 1px 0 rgba(255, 196, 152, 0.38);
-  }
-  .card-text::-webkit-scrollbar { display: none; }
-  .caret {
-    display: inline-block;
-    width: 2px;
-    height: 1.0em;
-    vertical-align: -0.13em;
-    margin-left: 2px;
-    background: #09090b;
-    border-radius: 1px;
+    padding: 0 18px 24px;
     opacity: 0;
-    transition: opacity 0.18s ease;
+    transform: translateY(-9px);
+    transition: opacity 140ms ease, transform 220ms var(--ease);
   }
-  .caret.active {
-    opacity: 0.92;
-    animation: blink 0.8s ease-in-out infinite;
-  }
-  @keyframes blink {
-    0%, 100% { opacity: 0.92; }
-    50% { opacity: 0.12; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .notch-wrap { transition: opacity 0.12s ease; transform: none; }
-    .sheen-anim { display: none; }
-  }
-</style>
-</head>
-<body>
-<div class="stage" id="stage">
-  <div class="notch-wrap" id="shell">
-    <svg class="notch-svg" id="notchSvg" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none">
-      <defs>
-        <!-- Polished brushed chrome rim matching Unhandy Chrome cursor -->
-        <linearGradient id="chromeRim" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#f7f9fc"/>
-          <stop offset="14%" stop-color="#cfd5de"/>
-          <stop offset="28%" stop-color="#4d535d"/>
-          <stop offset="44%" stop-color="#ffffff"/>
-          <stop offset="58%" stop-color="#8b929d"/>
-          <stop offset="72%" stop-color="#22252b"/>
-          <stop offset="86%" stop-color="#e9edf3"/>
-          <stop offset="100%" stop-color="#aeb4be"/>
-        </linearGradient>
-
-        <!-- Animated specular glint gliding along the chrome edge -->
-        <linearGradient id="chromeSheen" x1="-60%" y1="0%" x2="40%" y2="0%">
-          <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
-          <stop offset="45%" stop-color="#ffffff" stop-opacity="0.92"/>
-          <stop offset="55%" stop-color="#fff4ec" stop-opacity="0.72"/>
-          <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
-          <animate attributeName="x1" values="-80%;140%;140%" keyTimes="0;0.55;1" dur="4.8s" repeatCount="indefinite"/>
-          <animate attributeName="x2" values="-10%;210%;210%" keyTimes="0;0.55;1" dur="4.8s" repeatCount="indefinite"/>
-        </linearGradient>
-
-        <!-- Signature Unhandy orange enamel fill (#ff5017) -->
-        <linearGradient id="orangeFill" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stop-color="#ff7439"/>
-          <stop offset="32%" stop-color="#ff5017"/>
-          <stop offset="100%" stop-color="#db3805"/>
-        </linearGradient>
-
-        <!-- Amber enamel fill for NOTICE/CLI alerts -->
-        <linearGradient id="noticeFill" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stop-color="#ffc347"/>
-          <stop offset="42%" stop-color="#ff8a1f"/>
-          <stop offset="100%" stop-color="#e05208"/>
-        </linearGradient>
-
-        <!-- Subtle lacquered top gloss reflection -->
-        <radialGradient id="topGlaze" cx="50%" cy="0%" r="72%">
-          <stop offset="0%" stop-color="#ffffff" stop-opacity="0.30"/>
-          <stop offset="55%" stop-color="#ffd2b8" stop-opacity="0.08"/>
-          <stop offset="100%" stop-color="#ff5017" stop-opacity="0"/>
-        </radialGradient>
-
-        <!-- Hard clip at y=0 so top edge stays razor-flush with monitor bezel -->
-        <clipPath id="topFlushClip">
-          <rect id="clipRect" x="-30" y="0" width="900" height="400"/>
-        </clipPath>
-      </defs>
-
-      <g clip-path="url(#topFlushClip)">
-        <!-- Outer gunmetal enamel thickness rim -->
-        <path id="pDark" fill="#0d0e12" stroke="#0d0e12" stroke-width="9" stroke-linejoin="round"/>
-        <!-- Main polished chrome bevel -->
-        <path id="pChrome" fill="url(#chromeRim)" stroke="url(#chromeRim)" stroke-width="5.5" stroke-linejoin="round"/>
-        <!-- Crisp specular edge highlight -->
-        <path id="pSpec" fill="none" stroke="rgba(255,255,255,0.78)" stroke-width="1.2" stroke-linejoin="round"/>
-        <!-- Animated chrome glint sweep -->
-        <path id="pSheen" class="sheen-anim" fill="none" stroke="url(#chromeSheen)" stroke-width="4.2" stroke-linejoin="round"/>
-        <!-- Orange enamel interior sitting inside the chrome lip -->
-        <path id="pFill" fill="url(#orangeFill)"/>
-        <!-- Subtle top glaze for glossy enamel feel -->
-        <path id="pGlaze" fill="url(#topGlaze)"/>
-        <!-- Recessed dark-orange inner crease where orange meets chrome -->
-        <path id="pInnerCrease" fill="none" stroke="rgba(92,18,0,0.46)" stroke-width="1.35" stroke-linejoin="round"/>
-      </g>
-    </svg>
-
-    <div class="notch-content" id="content">
-      <div class="badge" id="badge">NOTICE</div>
-      <div class="card-text" id="textScroll"><span id="typed"></span><span class="caret" id="caret"></span></div>
-    </div>
-  </div>
-</div>
-<script>
-(() => {
-  const shell = document.getElementById("shell");
-  const svg = document.getElementById("notchSvg");
-  const clipRect = document.getElementById("clipRect");
-  const pDark = document.getElementById("pDark");
-  const pChrome = document.getElementById("pChrome");
-  const pSpec = document.getElementById("pSpec");
-  const pSheen = document.getElementById("pSheen");
-  const pFill = document.getElementById("pFill");
-  const pGlaze = document.getElementById("pGlaze");
-  const pInnerCrease = document.getElementById("pInnerCrease");
-  const badge = document.getElementById("badge");
-  const typedEl = document.getElementById("typed");
-  const textScroll = document.getElementById("textScroll");
-  const caret = document.getElementById("caret");
-  const stage = document.getElementById("stage");
-
-  let targetText = "";
-  let shownLen = 0;
-  let typing = false;
-  let turnDone = true;
-  let lastTick = 0;
-  let lastHeightSent = 0;
-
-  // Generates a classic MacBook-style top-flush notch:
-  // tight concave top fillets -> vertical side walls -> rounded bottom corners -> flat bottom.
-  function buildNotchPath(w, h, inset) {
-    const x0 = inset;
-    const x1 = w - inset;
-    const bot = h - inset;
-    const topY = inset > 0 ? -1.5 : -4.5;
-    const ear = Math.min(11, Math.max(8, h * 0.24));
-    const xL = x0 + ear;
-    const xR = x1 - ear;
-    const br = Math.min(14, Math.max(8, (bot - (topY + ear)) * 0.50));
-
-    return [
-      `M ${x0} ${topY}`,
-      `Q ${xL} ${topY}, ${xL} ${topY + ear}`,
-      `L ${xL} ${bot - br}`,
-      `Q ${xL} ${bot}, ${xL + br} ${bot}`,
-      `L ${xR - br} ${bot}`,
-      `Q ${xR} ${bot}, ${xR} ${bot - br}`,
-      `L ${xR} ${topY + ear}`,
-      `Q ${xR} ${topY}, ${x1} ${topY}`,
-      `Z`,
-    ].join(" ");
-  }
-
-  function redrawNotch() {
-    const rect = shell.getBoundingClientRect();
-    const w = Math.max(180, Math.ceil(rect.width));
-    const h = Math.max(32, Math.ceil(rect.height));
-    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-    clipRect.setAttribute("width", String(w + 60));
-    clipRect.setAttribute("height", String(h + 40));
-
-    const outer = buildNotchPath(w, h, 0);
-    const inner = buildNotchPath(w, h, 4.6);
-
-    pDark.setAttribute("d", outer);
-    pChrome.setAttribute("d", outer);
-    pSpec.setAttribute("d", outer);
-    pSheen.setAttribute("d", outer);
-    pFill.setAttribute("d", inner);
-    pGlaze.setAttribute("d", inner);
-    pInnerCrease.setAttribute("d", inner);
-  }
-
-  function post(type, payload) {
-    if (window.chrome && window.chrome.webview) {
-      window.chrome.webview.postMessage(JSON.stringify({ type, ...payload }));
-    }
-  }
-
-  function notifyHeight() {
-    redrawNotch();
-    const h = Math.ceil(stage.getBoundingClientRect().height);
-    if (h > 30 && Math.abs(h - lastHeightSent) >= 2) {
-      lastHeightSent = h;
-      post("box_resize", { height: h });
-    }
-  }
-
-  function stepTypewriter(ts) {
-    if (shownLen < targetText.length) {
-      if (!lastTick || ts - lastTick >= 15) {
-        lastTick = ts;
-        const backlog = targetText.length - shownLen;
-        const step = backlog > 80 ? 5 : backlog > 36 ? 3 : backlog > 14 ? 2 : 1;
-        shownLen = Math.min(targetText.length, shownLen + step);
-        typedEl.textContent = targetText.slice(0, shownLen);
-        textScroll.scrollTop = textScroll.scrollHeight;
-        notifyHeight();
-      }
-      caret.classList.add("active");
-      requestAnimationFrame(stepTypewriter);
-    } else {
-      typing = false;
-      if (turnDone) caret.classList.remove("active");
-      else caret.classList.add("active");
-      notifyHeight();
-    }
-  }
-
-  function ensurePump() {
-    if (!typing) {
-      typing = true;
-      lastTick = 0;
-      requestAnimationFrame(stepTypewriter);
-    }
-  }
-
-  window.__boxUpdate = (payload) => {
-    const { visible, text, isNotice, badgeText, reset, complete } = payload;
-    if (!visible) {
-      shell.classList.remove("visible");
-      caret.classList.remove("active");
-      targetText = "";
-      shownLen = 0;
-      typedEl.textContent = "";
-      lastHeightSent = 0;
-      return;
-    }
-    shell.classList.add("visible");
-    if (isNotice) {
-      shell.classList.add("notice");
-      pFill.setAttribute("fill", "url(#noticeFill)");
-      badge.textContent = badgeText || "NOTICE";
-    } else {
-      shell.classList.remove("notice");
-      pFill.setAttribute("fill", "url(#orangeFill)");
-    }
-    turnDone = !!complete;
-    if (reset || !text.startsWith(targetText.slice(0, Math.min(targetText.length, shownLen)))) {
-      targetText = text;
-      shownLen = 0;
-      typedEl.textContent = "";
-      lastHeightSent = 0;
-    } else {
-      targetText = text;
-    }
-    if (shownLen < targetText.length) {
-      ensurePump();
-    } else {
-      typedEl.textContent = targetText;
-      if (turnDone) caret.classList.remove("active");
-      else caret.classList.add("active");
-      notifyHeight();
-    }
-  };
-
-  if (typeof ResizeObserver !== "undefined") {
-    new ResizeObserver(() => {
-      redrawNotch();
-      if (shell.classList.contains("visible")) notifyHeight();
-    }).observe(shell);
-  }
-  redrawNotch();
-})();
-</script>
-</body>
-</html>
-"""
-
-
-def _load_box_html() -> str:
-    """Return _BOX_HTML with the local Fraunces Italic variable font inlined as a data URI."""
-    font_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "unhandy_assets", "fonts", "Fraunces-Italic.woff2")
-    if os.path.isfile(font_path):
-        import base64
-        with open(font_path, "rb") as fh:
-            b64 = base64.b64encode(fh.read()).decode("ascii")
-        return _BOX_HTML.replace("__FRAUNCES_ITALIC_DATA_URI__", f"data:font/woff2;base64,{b64}")
-    return _BOX_HTML
-
-
-_CTRL_HTML = r"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<style>
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0;
-    padding: 0;
-    width: 100%;
-    height: 100%;
-    background: transparent !important;
-    overflow: hidden;
-    font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, sans-serif;
-    user-select: none;
-  }
-  .dock {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    padding: 8px 14px 10px 14px;
-    display: flex;
-    justify-content: center;
-    align-items: flex-end;
-  }
-  .prompt-box {
+  #stage.visible { opacity: 1; transform: none; }
+  #statusRow {
     position: relative;
-    width: 100%;
-    max-width: 650px;
-    min-height: 52px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    background: rgba(11, 11, 13, 0.96);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 26px;
-    padding: 7px 14px 7px 16px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    transition: border-color 0.16s ease, box-shadow 0.16s ease;
-    cursor: grab;
+    z-index: 1;
+    width: 174px;
+    height: 0;
+    transition: height 200ms var(--ease);
   }
-  .prompt-box:active { cursor: grabbing; }
-  .prompt-box:focus-within {
-    border-color: rgba(255, 80, 23, 0.48);
-    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 80, 23, 0.12);
-  }
-  .prompt-box.voice-active {
-    border-color: rgba(255, 80, 23, 0.62);
-    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.62), 0 0 18px rgba(255, 80, 23, 0.18);
-  }
-
-  /* Left metallic orange unhandy cursor emblem */
-  .brand-cursor {
-    width: 32px;
-    height: 32px;
-    flex-shrink: 0;
+  .working #statusRow { height: 36px; }
+  #notch {
+    position: relative;
     display: grid;
-    place-items: center;
-    pointer-events: none;
-  }
-  .brand-cursor img {
-    width: 30px;
-    height: 30px;
-    object-fit: contain;
-    filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.65));
-  }
-
-  /* Input slot */
-  .input-wrap {
-    position: relative;
-    flex: 1;
-    min-width: 0;
-    display: flex;
+    grid-template-columns: 34px 1fr 34px;
     align-items: center;
+    height: 36px;
+    padding: 0 8px 2px;
+    border-radius: 0 0 15px 15px;
+    background: var(--ink);
+    box-shadow: 0 3px 9px rgb(0 0 0 / 16%);
+    transform: translateY(-150%);
+    transition: transform 200ms var(--ease);
   }
-  .prompt-box textarea {
-    width: 100%;
-    border: none;
-    outline: none;
-    resize: none;
-    background: transparent;
-    color: #f7f6f2;
-    font-family: inherit;
-    font-size: 16px;
-    font-weight: 450;
-    line-height: 1.38;
-    letter-spacing: -0.01em;
-    max-height: 92px;
-    min-height: 24px;
-    padding: 2px 0;
-    caret-color: #ff5017;
-  }
-  .prompt-box textarea::placeholder {
-    color: #9e9d9a;
-  }
-  .prompt-box.voice-active textarea::placeholder {
-    color: transparent;
-  }
-  .prompt-box.voice-active textarea {
+  .working #notch { transform: none; }
+  /* Small concave shoulders meet the top edge of the monitor. */
+  #notch::before, #notch::after {
+    content: "";
     position: absolute;
-    opacity: 0;
-    pointer-events: auto;
-    inset: 0;
-    width: 100%;
-    height: 100%;
+    top: 0;
+    width: 10px;
+    height: 10px;
   }
-  .voice-preview {
-    display: none;
-    width: 100%;
-    pointer-events: none;
-    color: #ffe9de;
-    font-size: 15.5px;
-    line-height: 1.38;
-    padding: 2px 0;
-    max-height: 92px;
-    overflow-y: auto;
-    scrollbar-width: none;
-    white-space: pre-wrap;
-    word-break: break-word;
+  #notch::before { right: 100%; border-top-right-radius: 10px; box-shadow: 4px -4px 0 3px var(--ink); }
+  #notch::after { left: 100%; border-top-left-radius: 10px; box-shadow: -4px -4px 0 3px var(--ink); }
+  #dart { width: 21px; height: 18px; justify-self: center; }
+  .working #dart { animation: glide 1.45s ease-in-out infinite; }
+  @keyframes glide {
+    0%, 100% { transform: translateX(-1px); }
+    45% { transform: translateX(2px) scaleX(1.04); }
   }
-  .voice-preview::-webkit-scrollbar { display: none; }
-  .prompt-box.voice-active .voice-preview {
-    display: block;
-  }
-  .voice-caret {
-    display: inline-block;
-    width: 2.2px;
-    height: 1.04em;
-    vertical-align: -0.14em;
-    margin-left: 2px;
-    background: #ff5017;
-    border-radius: 1px;
-    opacity: 0;
-    transition: opacity 0.18s ease;
-  }
-  .voice-caret.active {
-    opacity: 0.96;
-    animation: voiceBlink 0.85s ease-in-out infinite;
-  }
-  @keyframes voiceBlink {
-    0%, 100% { opacity: 0.96; }
-    50% { opacity: 0.14; }
-  }
-
-  /* Right toggle icons: Speaker (TTS) + Mic (STT) */
-  .controls {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-  .icon-btn {
-    position: relative;
-    width: 38px;
-    height: 38px;
+  #status { text-align: center; font-size: 14px; font-weight: 500; letter-spacing: .005em; }
+  #stop {
+    width: 34px;
+    height: 34px;
+    padding: 0;
     border: 0;
-    border-radius: 50%;
-    background: transparent;
-    color: #67676f; /* dull grey when OFF */
+    background: none;
     display: grid;
     place-items: center;
     cursor: pointer;
-    padding: 0;
-    transition: color 0.16s ease, transform 0.12s ease, background 0.16s ease;
+    pointer-events: auto;
   }
-  .icon-btn:hover {
-    background: rgba(255, 255, 255, 0.05);
-    color: #8f8f97;
+  #stop::after {
+    content: "";
+    width: 13px;
+    height: 13px;
+    border-radius: 3px;
+    background: #ff5056;
+    transition: transform 120ms ease, background 120ms ease;
   }
-  .icon-btn:active {
-    transform: scale(0.93);
-  }
-  .icon-btn svg {
+  #stop:is(:hover,.hover)::after { transform: scale(1.14); background: #ff6a70; }
+  #message {
     position: relative;
-    z-index: 2;
-    width: 21px;
-    height: 21px;
-    transition: filter 0.16s ease;
+    width: fit-content;
+    min-width: min(204px, 100%);
+    max-width: min(580px, 100%);
+    background: var(--paper);
+    padding: 10px 19px 12px;
+    border-radius: 0 0 15px 15px;
+    box-shadow: 0 5px 14px rgb(0 0 0 / 20%);
+    transition: border-radius 200ms var(--ease);
   }
-  /* Subtle concentric orange ring beneath active icon (matches reference) */
-  .icon-btn::after {
+  .working #message { border-radius: 13px 13px 15px 15px; }
+  .working #message::before {
     content: "";
     position: absolute;
-    left: 50%;
-    bottom: 2px;
-    width: 28px;
-    height: 10px;
-    transform: translateX(-50%) scale(0.75);
-    border-radius: 50%;
-    border: 1.4px solid rgba(255, 80, 23, 0);
-    background: radial-gradient(ellipse at center, rgba(255, 80, 23, 0) 0%, transparent 72%);
-    box-shadow: 0 0 0 rgba(255, 80, 23, 0);
+    width: 174px;
+    height: 16px;
+    bottom: calc(100% - 1px);
+    left: calc(50% - 87px);
+    background: var(--paper);
+  }
+  #message.reveal { animation: unfold 240ms var(--ease); }
+  @keyframes unfold {
+    from { opacity: .3; clip-path: inset(0 0 90% round 0 0 14px 14px); }
+    to { opacity: 1; clip-path: inset(-22px); }
+  }
+  #badge { display: block; color: #c5c5cb; font-size: 12px; line-height: 18px; font-weight: 600; }
+  #badge:empty { display: none; }
+  #textScroll {
+    max-height: 220px;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    text-align: start;
+    text-wrap: pretty;
+  }
+  #textScroll.short { text-align: center; }
+  #textScroll::before {
+    /* Reserve the line width once per chunk, so the notch stays still as it types. */
+    content: attr(data-transcript);
+    display: block;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+  }
+  #caret.active {
+    display: inline-block;
+    width: 2px;
+    height: 15px;
+    vertical-align: -2px;
+    margin-left: 2px;
+    background: #dadade;
+    animation: blink 1s ease-in-out infinite;
+  }
+  @keyframes blink { 50% { opacity: .24; } }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+<body>
+<div id="stage">
+  <div id="statusRow">
+    <div id="notch">
+      <svg id="dart" viewBox="0 0 24 20" aria-hidden="true">
+        <path fill="#fafafa" d="M2.2 1.5Q1.5 .2 3.1 .8L22.6 9.2Q24 10 22.6 10.8L3.1 19.2Q1.5 19.8 2.2 18.5Q8.7 10 2.2 1.5Z"/>
+      </svg>
+      <span id="status" role="status"></span>
+      <button id="stop" type="button" aria-label="Stop agent"></button>
+    </div>
+  </div>
+  <div id="message" hidden>
+    <span id="badge"></span>
+    <div id="textScroll" dir="auto" role="log"><span id="typed"></span><span id="caret"></span></div>
+  </div>
+</div>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const stage = $('stage'), message = $('message'), scroll = $('textScroll');
+  const status = $('status'), stop = $('stop');
+  const reply = transcriptWriter($('typed'), {
+    interval: 25, maxLag: 700,
+    onPaint(done) {
+      $('caret').classList.toggle('active', !done);
+      scroll.classList.toggle('short', scroll.scrollHeight <= 22);
+      scroll.scrollTop = scroll.scrollHeight;
+    }
+  });
+  const post = data => window.chrome?.webview?.postMessage(JSON.stringify(data));
+  // The host creates a non-activating window above just this rectangle. Use
+  // layout offsets so entry transforms never shift the final hit target.
+  function reportStop() {
+    if (!stage.classList.contains('working')) return;
+    post({type: 'stop_bounds', x: $('statusRow').offsetLeft + stop.offsetLeft,
+          y: stop.offsetTop, width: stop.offsetWidth, height: stop.offsetHeight,
+          scale: devicePixelRatio});
+  }
+  stop.onclick = () => post({type: 'stop'});
+  window.addEventListener('resize', reportStop);
+  window.__boxUpdate = ({visible, status: label = '', text = '', isNotice, badgeText, reset, complete, instant}) => {
+    const entering = !stage.classList.contains('visible');
+    stage.classList.toggle('visible', !!visible);
+    if (!visible) { reply.cancel(); return; }
+    if (entering || status.textContent !== label) {
+      status.textContent = label;
+      stage.classList.toggle('working', !!label);
+      stop.classList.remove('hover');
+      if (label) reportStop();
+    }
+    const reveal = message.hidden || reset;
+    message.hidden = !text;
+    if (!text) { reply.cancel(); return; }
+    $('badge').textContent = isNotice ? badgeText || 'NOTICE' : '';
+    scroll.dataset.transcript = text;
+    reply.update(text, {done: complete, reset, instant: isNotice || instant});
+    if (reveal) {
+      message.classList.remove('reveal');
+      void message.offsetWidth;
+      message.classList.add('reveal');
+    }
+  };
+})();
+</script>
+</body></html>
+"""
+
+
+_CTRL_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  body {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    user-select: none;
+    font: 400 16px/24px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    color: #f7f7f8;
+  }
+  #promptBox {
+    --ease: cubic-bezier(.18,.86,.24,1);
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 170px;
+    max-width: 100%;
+    min-height: 46px;
+    padding: 0 5px;
+    overflow: hidden;
+    background: #101012;
+    border-radius: 18px;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 12%);
+    cursor: grab;
+    transition: width 260ms var(--ease), min-height 220ms var(--ease), border-radius 220ms var(--ease);
+  }
+  #promptBox.expanded { width: 640px; }
+  #promptBox:active { cursor: grabbing; }
+  #promptBox:focus-within { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 27%); }
+  button {
+    position: relative;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    height: 40px;
+    border: 0;
+    border-radius: 14px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    transition: color 140ms ease, background 140ms ease;
+  }
+  button:hover { background: #252529; }
+  button:active { background: #353539; }
+  button:focus-visible { outline: 2px solid #d9d9de; outline-offset: -3px; }
+  #btnType {
+    position: absolute;
+    inset: 50% 0 auto;
+    transform: translateY(-50%);
+    width: 100%;
+    font-weight: 500;
+    transition: opacity 110ms ease 90ms, background 140ms ease;
+  }
+  .expanded #btnType { pointer-events: none; opacity: 0; transition-delay: 0s; }
+  .slot { position: relative; flex: 1; min-width: 0; }
+  .editor {
+    visibility: hidden;
     opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.2s ease, transform 0.2s ease;
+    height: 0;
+    margin: 0 14px;
+    transition: opacity 110ms ease;
   }
-  .icon-btn.on {
-    color: #ff5017; /* vibrant orange when ON */
-  }
-  .icon-btn.on:hover {
-    color: #ff6b35;
-    background: rgba(255, 80, 23, 0.08);
-  }
-  .icon-btn.on svg {
-    filter: drop-shadow(0 0 6px rgba(255, 80, 23, 0.45));
-  }
-  .icon-btn.on::after {
+  .expanded .editor {
+    visibility: visible;
     opacity: 1;
-    transform: translateX(-50%) scale(1);
-    border-color: rgba(255, 80, 23, 0.65);
-    background: radial-gradient(ellipse at center, rgba(255, 80, 23, 0.36) 0%, transparent 72%);
-    box-shadow: 0 0 10px rgba(255, 80, 23, 0.42);
+    height: auto;
+    padding: 10px 0;
+    /* Lay out drafts at the final width even during the opening animation. */
+    width: calc(min(640px, 100vw) - 134px);
+    transition: opacity 160ms ease 70ms;
   }
-  .icon-btn .slash {
-    opacity: 1;
-    transition: opacity 0.14s ease;
+  #chatInput, #voicePreview {
+    display: block;
+    width: 100%;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    outline: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    resize: none;
+    max-height: 96px;
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #626267 transparent;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    caret-color: #fafafa;
   }
-  .icon-btn.on .slash {
-    opacity: 0;
+  #chatInput { height: 24px; user-select: text; overflow-y: hidden; }
+  #chatInput::selection { background: #54545a; color: white; }
+  #chatInput::placeholder { color: #ababb2; }
+  #voicePreview { display: none; color: #e1e1e6; pointer-events: none; scrollbar-width: none; }
+  .voice #voicePreview { display: block; }
+  .voice #chatInput { position: absolute; inset: 0; width: 100%; height: 100% !important; opacity: 0; }
+  .transcribing #voicePreview::after {
+    content: "";
+    display: inline-block;
+    width: 2px;
+    height: 15px;
+    margin-left: 2px;
+    vertical-align: -2px;
+    background: currentColor;
+    animation: blink .9s ease-in-out infinite;
   }
-  .icon-btn .wave {
-    opacity: 0;
-    transition: opacity 0.14s ease;
+  @keyframes blink { 50% { opacity: .2; } }
+  .audio { flex: none; width: 48px; color: #bcbcc3; }
+  .audio::before {
+    content: "";
+    position: absolute;
+    width: 1px;
+    height: 21px;
+    top: calc(50% - 10.5px);
+    left: 0;
+    background: #3b3b40;
   }
-  .icon-btn.on .wave {
-    opacity: 1;
+  .audio[aria-pressed=true], .audio:hover { color: #fafafa; }
+  .audio svg {
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    transition: transform 110ms ease;
+  }
+  .audio:active svg { transform: scale(.92); }
+  .audio[aria-pressed=true] .off, .audio[aria-pressed=false] .on { display: none; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::after { transition: none !important; animation: none !important; }
   }
 </style>
 </head>
 <body>
-<div class="dock" id="dock">
-  <div class="prompt-box" id="promptBox">
-    <div class="brand-cursor" aria-hidden="true">
-      <img id="cursorImg" src="__CURSOR_DATA_URI__" alt="" />
-    </div>
-
-    <div class="input-wrap">
-      <div class="voice-preview" id="voicePreview"><span id="voiceTyped"></span><span class="voice-caret" id="voiceCaret"></span></div>
-      <textarea id="chatInput" rows="1" placeholder="Ask unhandy..."></textarea>
-    </div>
-
-    <div class="controls">
-      <button class="icon-btn" id="btnTts" type="button" title="Toggle voice output (TTS)" aria-label="Toggle TTS" aria-pressed="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M11 5L6 9H3v6h3l5 4V5z"/>
-          <path d="M15.5 8.5a5 5 0 0 1 0 7" class="wave"/>
-          <path d="M18.8 5.8a9 9 0 0 1 0 12.4" class="wave"/>
-          <line x1="22" y1="9" x2="16" y2="15" class="slash"/>
-          <line x1="16" y1="9" x2="22" y2="15" class="slash"/>
-        </svg>
-      </button>
-
-      <button class="icon-btn" id="btnMic" type="button" title="Toggle microphone (STT · Alt+V)" aria-label="Toggle STT mic" aria-pressed="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="9" y="3" width="6" height="11" rx="3"/>
-          <path d="M5 10.5a7 7 0 0 0 14 0"/>
-          <line x1="12" y1="17.5" x2="12" y2="21"/>
-          <line x1="8.5" y1="21" x2="15.5" y2="21"/>
-          <line x1="4" y1="4" x2="20" y2="20" class="slash"/>
-        </svg>
-      </button>
+<div id="promptBox" role="group" aria-label="Assistant controls">
+  <div class="slot">
+    <button id="btnType" type="button" title="Type a prompt (Alt+Space)" aria-controls="chatInput" aria-expanded="false">Type</button>
+    <div class="editor">
+      <div id="voicePreview" dir="auto" role="status"></div>
+      <textarea id="chatInput" rows="1" dir="auto" aria-label="Prompt" placeholder="Ask unhandy…"></textarea>
     </div>
   </div>
+  <button class="audio" id="btnTts" type="button" aria-pressed="false" aria-label="Voice output" title="Voice output">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M11 4.8 5.8 9H3a.8.8 0 0 0-.8.8v4.4a.8.8 0 0 0 .8.8h2.8l5.2 4.2z"/>
+      <path class="on" d="M15 8.5a5 5 0 0 1 0 7m3.4-10.4a9.7 9.7 0 0 1 0 13.8"/>
+      <path class="off" d="m16 9.5 5 5m0-5-5 5"/>
+    </svg>
+  </button>
+  <button class="audio" id="btnMic" type="button" aria-pressed="false" aria-label="Microphone" title="Microphone (Alt+V)">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path class="on" d="M8.6 5.8a3.4 3.4 0 0 1 6.8 0V11a3.4 3.4 0 0 1-6.8 0zM5 10.5a7 7 0 0 0 14 0"/>
+      <path class="off" d="M8.9 4.4a3.4 3.4 0 0 1 6.5 1.4v5.1M8.6 8.6V11a3.4 3.4 0 0 0 5.7 2.5M5 10.5a7 7 0 0 0 11.7 5.2M19 10.5q0 1.2-.4 2.3M3.2 3.2l17.6 17.6"/>
+      <path d="M12 17.5v4M9 21.5h6"/>
+    </svg>
+  </button>
 </div>
-
 <script>
 (() => {
-  const dock = document.getElementById("dock");
-  const promptBox = document.getElementById("promptBox");
-  const chatInput = document.getElementById("chatInput");
-  const voicePreview = document.getElementById("voicePreview");
-  const voiceTypedEl = document.getElementById("voiceTyped");
-  const voiceCaret = document.getElementById("voiceCaret");
-  const btnTts = document.getElementById("btnTts");
-  const btnMic = document.getElementById("btnMic");
-  const cursorImg = document.getElementById("cursorImg");
-
-  if (!cursorImg.getAttribute("src") || cursorImg.getAttribute("src").startsWith("__")) {
-    cursorImg.parentElement.style.display = "none";
-  }
-
-  let lastRequiredH = 0;
-  let dragging = false;
-
-  // Smooth typewriter state matching _BOX_HTML's agent animation
-  let vTargetText = "";
-  let vShownLen = 0;
-  let vTyping = false;
-  let vDone = true;
-  let vLastTick = 0;
-  let vClearTimer = null;
-
-  function commonPrefixLen(a, b) {
-    const n = Math.min(a.length, b.length);
-    let i = 0;
-    while (i < n && a.charCodeAt(i) === b.charCodeAt(i)) i++;
-    return i;
-  }
-
-  function clearVoicePreview() {
-    if (vClearTimer) {
-      clearTimeout(vClearTimer);
-      vClearTimer = null;
+  const $ = id => document.getElementById(id);
+  const box = $('promptBox'), type = $('btnType'), input = $('chatInput'), voice = $('voicePreview');
+  const post = (type, data = {}) => window.chrome?.webview?.postMessage(JSON.stringify({type, ...data}));
+  let expanded = false, composing = false, typing = false, drag = null;
+  let idleTimer, pauseTimer, voiceTimer, liveSpeech = '';
+  const speech = transcriptWriter(voice, {
+    interval: 18, maxLag: 400,
+    onPaint(done) {
+      box.classList.toggle('transcribing', !done);
+      voice.scrollTop = voice.scrollHeight;
+      if (done) voiceTimer = setTimeout(clearVoice, 1800);
     }
-    vTargetText = "";
-    vShownLen = 0;
-    vTyping = false;
-    vDone = true;
-    voiceTypedEl.textContent = "";
-    voiceCaret.classList.remove("active");
-    promptBox.classList.remove("voice-active");
-    syncDockHeight();
-  }
-
-  function stepVoiceTypewriter(ts) {
-    if (chatInput.value.trim().length > 0) {
-      promptBox.classList.remove("voice-active");
-      vTyping = false;
-      voiceCaret.classList.remove("active");
-      return;
-    }
-    if (vShownLen < vTargetText.length) {
-      if (!vLastTick || ts - vLastTick >= 15) {
-        vLastTick = ts;
-        const backlog = vTargetText.length - vShownLen;
-        const step = backlog > 80 ? 5 : backlog > 36 ? 3 : backlog > 14 ? 2 : 1;
-        vShownLen = Math.min(vTargetText.length, vShownLen + step);
-        voiceTypedEl.textContent = vTargetText.slice(0, vShownLen);
-        voicePreview.scrollTop = voicePreview.scrollHeight;
-        syncDockHeight();
-      }
-      voiceCaret.classList.add("active");
-      requestAnimationFrame(stepVoiceTypewriter);
-    } else {
-      vTyping = false;
-      if (vDone) voiceCaret.classList.remove("active");
-      else voiceCaret.classList.add("active");
-      syncDockHeight();
-      if (vDone && vTargetText) {
-        if (vClearTimer) clearTimeout(vClearTimer);
-        vClearTimer = setTimeout(() => {
-          if (vDone) clearVoicePreview();
-        }, 1800);
-      }
-    }
-  }
-
-  function updateVoiceTypewriter(text, isFinal) {
-    if (vClearTimer) {
-      clearTimeout(vClearTimer);
-      vClearTimer = null;
-    }
-    if (!text) {
-      clearVoicePreview();
-      return;
-    }
-    if (chatInput.value.trim().length > 0) {
-      return;
-    }
-    promptBox.classList.add("voice-active");
-    vDone = !!isFinal;
-    const shownSoFar = vTargetText.slice(0, vShownLen);
-    const keepLen = commonPrefixLen(shownSoFar, text);
-    vTargetText = text;
-    vShownLen = Math.min(vShownLen, keepLen);
-    if (vShownLen < vTargetText.length) {
-      if (!vTyping) {
-        vTyping = true;
-        vLastTick = 0;
-        requestAnimationFrame(stepVoiceTypewriter);
-      }
-    } else {
-      voiceTypedEl.textContent = vTargetText;
-      if (vDone) {
-        voiceCaret.classList.remove("active");
-        vClearTimer = setTimeout(() => {
-          if (vDone) clearVoicePreview();
-        }, 1800);
-      } else {
-        voiceCaret.classList.add("active");
-      }
-      syncDockHeight();
-    }
-  }
-
-  function post(type, payload = {}) {
-    if (window.chrome && window.chrome.webview) {
-      window.chrome.webview.postMessage(JSON.stringify({ type, ...payload }));
-    }
-  }
-
-  function syncDockHeight() {
-    const needed = Math.max(66, Math.ceil(dock.getBoundingClientRect().height));
-    if (Math.abs(needed - lastRequiredH) >= 2) {
-      lastRequiredH = needed;
-      post("ctrl_resize", { height: needed });
-    }
-  }
-
-  function autoSizeTextarea() {
-    chatInput.style.height = "auto";
-    chatInput.style.height = Math.min(92, Math.max(24, chatInput.scrollHeight)) + "px";
-    syncDockHeight();
-  }
-
-  let typingActive = false;
-  let typingPauseTimer = null;
-
-  function clearTypingTimer() {
-    if (typingPauseTimer) {
-      clearTimeout(typingPauseTimer);
-      typingPauseTimer = null;
-    }
-  }
-
-  function setTypingActive(active) {
-    if (typingActive === active) return;
-    typingActive = active;
-    post("set_typing", { active: !!active });
-  }
-
-  function sendChat() {
-    const txt = chatInput.value.trim();
-    if (!txt) return;
-    clearTypingTimer();
-    typingActive = false;
-    chatInput.value = "";
-    autoSizeTextarea();
-    chatInput.blur();
-    post("send_text", { text: txt });
-  }
-
-  function applyToggleUI(state) {
-    if (!state) return;
-    const micOn = !state.micMuted;
-    const ttsOn = !!state.ttsEnabled;
-    btnMic.classList.toggle("on", micOn);
-    btnMic.setAttribute("aria-pressed", String(micOn));
-    btnTts.classList.toggle("on", ttsOn);
-    btnTts.setAttribute("aria-pressed", String(ttsOn));
-  }
-
-  btnMic.addEventListener("mousedown", (e) => e.stopPropagation());
-  btnMic.addEventListener("click", (e) => {
-    e.stopPropagation();
-    post("action", { kind: "toggle_mic" });
   });
 
-  btnTts.addEventListener("mousedown", (e) => e.stopPropagation());
-  btnTts.addEventListener("click", (e) => {
-    e.stopPropagation();
-    post("action", { kind: "toggle_tts" });
-  });
+  function syncBounds() {
+    const {x, y, width, height} = box.getBoundingClientRect();
+    post('ctrl_bounds', {x, y, width, height, scale: devicePixelRatio,
+                         radius: parseFloat(getComputedStyle(box).borderTopLeftRadius)});
+  }
+  new ResizeObserver(syncBounds).observe(box);
+  window.addEventListener('resize', syncBounds);
+  box.addEventListener('transitionend', syncBounds);
 
-  promptBox.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || e.target === chatInput || e.target.closest(".icon-btn")) return;
-    dragging = true;
-    post("drag_begin", {});
-  });
-  window.addEventListener("mousemove", () => {
-    if (dragging) post("drag_move", {});
-  });
-  window.addEventListener("mouseup", () => {
-    if (!dragging) return;
-    dragging = false;
-    post("drag_end", {});
-  });
+  function sizeInput() {
+    if (!expanded || voice.textContent) return;
+    input.style.height = '24px';
+    input.style.overflowY = 'hidden';
+    if (!input.value) return;
+    const height = input.scrollHeight;
+    input.style.height = Math.min(96, height) + 'px';
+    if (height > 96) input.style.overflowY = 'auto';
+  }
+  new ResizeObserver(() => {
+    if (input.value) sizeInput();
+    voice.scrollTop = voice.scrollHeight;
+  }).observe(document.querySelector('.editor'));
 
-  chatInput.addEventListener("mousedown", () => post("before_chat_focus"));
-  chatInput.addEventListener("input", () => {
-    const hasText = chatInput.value.trim().length > 0;
-    if (hasText) {
-      clearVoicePreview();
-      setTypingActive(true);
-      clearTypingTimer();
-      typingPauseTimer = setTimeout(() => {
-        typingPauseTimer = null;
-        if (chatInput.value.trim().length > 0) {
-          post("typing_pause", {});
-        }
-      }, 2000);
-    } else {
-      clearTypingTimer();
-      setTypingActive(false);
+  function scheduleClose() {
+    clearTimeout(idleTimer);
+    if (!expanded || composing || input.value || voice.textContent || drag) return;
+    idleTimer = setTimeout(() => {
+      if (!input.value && !voice.textContent && !composing && !drag) close();
+    }, 5000);
+  }
+  function setExpanded(open) {
+    if (open !== expanded) {
+      expanded = open;
+      box.classList.toggle('expanded', open);
+      type.setAttribute('aria-expanded', String(open));
+      type.tabIndex = open ? -1 : 0;
+      post('chat_open', {open});
     }
-    autoSizeTextarea();
+    scheduleClose();
+  }
+  function openEditor() {
+    post('before_chat_focus');
+    clearVoice();
+    setExpanded(true);
+    input.focus({preventScroll: true});
+    sizeInput();
+  }
+  function close(submit = false) {
+    const text = input.value.trim();
+    if (submit && !text) return;
+    if (submit) input.value = '';
+    clearVoice();
+    input.blur();
+    setExpanded(false);
+    if (submit) post('send_text', {text});
+    else post('restore_focus');
+  }
+  function clearVoice() {
+    clearTimeout(voiceTimer);
+    liveSpeech = '';
+    speech.cancel();
+    voice.textContent = '';
+    box.classList.remove('voice', 'interim', 'transcribing');
+    scheduleClose();
+  }
+  function preview(text, final) {
+    if (input.value || composing) return;
+    clearTimeout(voiceTimer);
+    if (!text) return clearVoice();
+    const reset = !box.classList.contains('voice') || (!final && !box.classList.contains('interim'));
+    box.classList.add('voice');
+    box.classList.toggle('interim', !final);
+    setExpanded(true); // Voice never requests keyboard focus.
+    speech.update(text, {done: final, reset});
+  }
+  function setTyping(active) {
+    clearTimeout(pauseTimer);
+    if (active !== typing) {
+      typing = active;
+      post('set_typing', {active});
+    }
+    if (active) pauseTimer = setTimeout(() => post('typing_pause'), 2000);
+  }
+  input.addEventListener('input', () => {
+    clearVoice();
+    sizeInput();
+    setTyping(!!input.value.trim());
   });
-  chatInput.addEventListener("blur", () => {
-    clearTypingTimer();
-    setTypingActive(false);
-  });
-  chatInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+  input.addEventListener('focus', () => setTyping(!!input.value.trim()));
+  input.addEventListener('blur', () => setTyping(false));
+  input.addEventListener('compositionstart', () => { composing = true; clearVoice(); });
+  input.addEventListener('compositionend', () => { composing = false; scheduleClose(); });
+  input.addEventListener('pointerdown', () => { post('before_chat_focus'); clearVoice(); });
+  box.addEventListener('keydown', e => {
+    scheduleClose();
+    if (e.isComposing || composing || e.keyCode === 229) return;
+    if (e.key === 'Escape' && expanded) { e.preventDefault(); close(); }
+    else if (e.target === input && e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      sendChat();
-    } else if (e.key === "Escape") {
-      clearTypingTimer();
-      setTypingActive(false);
-      chatInput.blur();
-      post("restore_focus");
+      close(true);
     }
   });
-
-  window.__ctrlSync = (patch) => {
-    if (patch.state) {
-      applyToggleUI(patch.state);
-    }
-    if (patch.focusChat) {
-      chatInput.focus();
-    }
-    if (typeof patch.voiceFinal === "string" && patch.voiceFinal) {
-      updateVoiceTypewriter(patch.voiceFinal, true);
-    } else if (typeof patch.voiceInterim === "string") {
-      if (patch.voiceInterim) {
-        updateVoiceTypewriter(patch.voiceInterim, false);
-      } else if (!vDone || !vTargetText) {
-        if (!vDone) updateVoiceTypewriter("", true);
-      }
-    }
-  };
-
-  if (typeof ResizeObserver !== "undefined") {
-    new ResizeObserver(() => syncDockHeight()).observe(dock);
+  type.onclick = openEditor;
+  for (const [id, kind] of [['btnMic', 'toggle_mic'], ['btnTts', 'toggle_tts']]) {
+    $(id).onmousedown = e => e.preventDefault();
+    $(id).onclick = () => {
+      scheduleClose();
+      post('action', {kind, editing: document.activeElement === input});
+    };
   }
+
+  // Drag from the label or prompt padding. Leave native text selection alone.
+  box.addEventListener('pointerdown', e => {
+    scheduleClose();
+    if (e.button !== 0 || e.target.closest('.audio, textarea')) return;
+    drag = {x: e.screenX, y: e.screenY, moved: false};
+    e.target.setPointerCapture(e.pointerId);
+    clearTimeout(idleTimer);
+    post('drag_begin');
+  });
+  box.addEventListener('pointermove', e => {
+    if (!drag) return;
+    if (Math.hypot(e.screenX - drag.x, e.screenY - drag.y) > 4) drag.moved = true;
+    if (drag.moved) post('drag_move');
+  });
+  function endDrag() {
+    if (!drag) return;
+    if (drag.moved) {
+      post('drag_end');
+      const prevent = e => { e.preventDefault(); e.stopPropagation(); };
+      box.addEventListener('click', prevent, {capture: true, once: true});
+      setTimeout(() => box.removeEventListener('click', prevent, true), 0);
+    }
+    drag = null;
+    scheduleClose();
+  }
+  box.addEventListener('pointerup', endDrag);
+  box.addEventListener('pointercancel', endDrag);
+  box.addEventListener('lostpointercapture', endDrag);
+  function toggleUI(id, enabled, title) {
+    $(id).setAttribute('aria-pressed', String(enabled));
+    $(id).title = title;
+  }
+  window.__ctrlSync = patch => {
+    if (patch.state) {
+      const {micMuted, ttsEnabled} = patch.state;
+      toggleUI('btnMic', !micMuted, `${micMuted ? 'Unmute' : 'Mute'} microphone (Alt+V)`);
+      toggleUI('btnTts', !!ttsEnabled, ttsEnabled ? 'Mute voice output' : 'Enable voice output');
+      if (micMuted && box.classList.contains('interim')) clearVoice();
+    }
+    if (patch.focusChat) openEditor();
+    if (patch.closeChat) close();
+    // Direct Gemini Live sends deltas. The dedicated transcriber sends revised
+    // full utterances, so those must replace the target rather than append.
+    if (patch.endSpeech) liveSpeech = '';
+    if (patch.voiceDelta && !input.value && !composing) {
+      liveSpeech += patch.voiceDelta;
+      preview(liveSpeech, true);
+    } else if (patch.voiceFinal) preview(patch.voiceFinal, true);
+    else if (patch.voiceInterim || (patch.voiceInterim === '' && box.classList.contains('interim')))
+      preview(patch.voiceInterim, false);
+  };
+  syncBounds();
 })();
 </script>
-</body>
-</html>
+</body></html>
 """
 
+
+_BOX_HTML, _CTRL_HTML = map(with_typewriter, (_BOX_HTML, _CTRL_HTML))
 
 _RING_HTML = r"""<!DOCTYPE html>
 <html lang="en">
@@ -1288,6 +964,9 @@ class _GlassWebViewHost:
         self.hwnd = int(self.form.Handle.ToInt64())
         _win32_exclude_capture(self.hwnd)
 
+        if not click_through:
+            # Do not block desktop input while the controller document loads.
+            self.form.ClipToPrompt(0, 0, 0, 0, 0)
         self.form.Show()
         self.wv.EnsureCoreWebView2Async(None)
 
@@ -1297,6 +976,7 @@ class _GlassWebViewHost:
         try:
             self.wv.CoreWebView2.Settings.AreDefaultContextMenusEnabled = False
             self.wv.CoreWebView2.Settings.AreDevToolsEnabled = False
+            self.wv.CoreWebView2.Settings.IsZoomControlEnabled = False
         except Exception:
             pass
         self.wv.NavigationCompleted += self._handle_nav_done
@@ -1368,8 +1048,8 @@ class _GlassWebViewHost:
 class OverlayWindow:
     """Per-pixel transparent DWM + WebView2 floating overlay with independent AI box."""
 
-    CTRL_W_DIP = 680
-    CTRL_PILL_H_DIP = 70
+    CTRL_W_DIP = 640
+    CTRL_H_DIP = 120  # Four lines plus prompt padding. The native region tracks the visible part.
     RING_SIZE_DIP = 64
 
     def __init__(
@@ -1398,11 +1078,13 @@ class OverlayWindow:
         initial_qwen_mode: str = "computer_use",
         initial_tts: bool = True,
         fps: float = 1.5,
+        on_stop_work: Optional[Callable[[], None]] = None,
     ) -> None:
         self._on_send_text = on_send_text
         self._on_toggle_mic = on_toggle_mic
         self._on_toggle_screen = on_toggle_screen
         self._on_toggle_actions = on_toggle_actions
+        self._on_stop_work = on_stop_work
         self._on_quit = on_quit
         self._on_user_typing = on_user_typing
         self._on_typing_pause = on_typing_pause
@@ -1417,7 +1099,7 @@ class OverlayWindow:
         self._on_toggle_tts = on_toggle_tts
         self._on_ready_hwnd = on_ready_hwnd
 
-        self.subtitles_enabled = True
+        self.subtitles_enabled = bool(initial_subtitles)
         self.effort_level = (
             initial_effort.upper()
             if initial_effort.upper() in ("MINIMAL", "LOW", "MEDIUM", "HIGH")
@@ -1426,13 +1108,12 @@ class OverlayWindow:
         self.active_model = initial_model if initial_model in ("gemini", "qwen") else "qwen"
         self.qwen_thinking = bool(initial_thinking)
         self.qwen_mode = initial_qwen_mode if initial_qwen_mode in ("normal", "computer_use") else "computer_use"
-        self.chat_open = True
+        self.chat_open = False
         self.mic_muted = True
         self.tts_enabled = bool(initial_tts)
         self.screen_paused = False
         self.actions_enabled = True
         self._fps = fps
-        self._pointer_locked = False
 
         self._events: queue.Queue[tuple[str, str]] = queue.Queue()
         self._stop_event = threading.Event()
@@ -1444,13 +1125,13 @@ class OverlayWindow:
         self._dpi_scale = _win32_dpi_scale()
 
         self._ctrl_w = min(round(self.CTRL_W_DIP * self._dpi_scale), self._phys_sw - 24)
-        self._ctrl_h = round(self.CTRL_PILL_H_DIP * self._dpi_scale)
+        self._ctrl_h = round(self.CTRL_H_DIP * self._dpi_scale)
         self._ctrl_x = max(12, (self._phys_sw - self._ctrl_w) // 2)
-        self._anchor_bottom_y = max(160, self._phys_sh - round(62 * self._dpi_scale))
+        self._anchor_bottom_y = self._phys_sh - round(14 * self._dpi_scale)
         self._ctrl_y = self._anchor_bottom_y - self._ctrl_h
 
-        self._box_w = min(round(720 * self._dpi_scale), max(round(480 * self._dpi_scale), int(self._phys_sw * 0.44)))
-        self._box_h = round(76 * self._dpi_scale)
+        self._box_w = min(round(620 * self._dpi_scale), self._phys_sw)
+        self._box_h = round(324 * self._dpi_scale)
         self._box_x = max(0, (self._phys_sw - self._box_w) // 2)
         self._box_y = 0
 
@@ -1459,25 +1140,17 @@ class OverlayWindow:
         self._ring_html = _RING_HTML
         self._ctrl_html = _CTRL_HTML
         self._cursor_state = ''
+        self._agent_xy = (self._phys_sw // 2, self._phys_sh // 2)
         self._cursor_xy = None
         self._verify_count = 0
         if os.getenv('UNHANDY_CURSOR', 'chrome').lower() == 'chrome' or self._cursor_audio:
             try:
                 import unhandy_assets
                 if os.getenv('UNHANDY_CURSOR', 'chrome').lower() == 'chrome':
-                    self._ctrl_html = unhandy_assets.style_prompt(
-                        _CTRL_HTML.replace("__CURSOR_DATA_URI__", unhandy_assets.image_url("chrome-64.png"))
-                    )
                     self._ring_html = unhandy_assets.overlay_html()
                 self._cursor_fx = unhandy_assets
             except (ImportError, OSError):
                 pass  # A partial installation can still use the original ring.
-        if "__CURSOR_DATA_URI__" in self._ctrl_html:
-            try:
-                import unhandy_assets
-                self._ctrl_html = self._ctrl_html.replace("__CURSOR_DATA_URI__", unhandy_assets.image_url("chrome-64.png"))
-            except (ImportError, OSError):
-                self._ctrl_html = self._ctrl_html.replace("__CURSOR_DATA_URI__", "")
         size = 100 if self._ring_html != _RING_HTML else self.RING_SIZE_DIP
         self._ring_size = round(size * self._dpi_scale)
 
@@ -1496,11 +1169,17 @@ class OverlayWindow:
         self._ctrl_host: Optional[_GlassWebViewHost] = None
         self._box_host: Optional[_GlassWebViewHost] = None
         self._ring_host: Optional[_GlassWebViewHost] = None
+        self._stop_target = None
+        self._prompt_region = None
         self._timer: Optional[WinForms.Timer] = None
         self._ring_hide_deadline: float = 0.0
 
         # Transcript & notice state
         self._box_visible = False
+        self._work_status = ""
+        self._stopping = False
+        self._message: dict = {}
+        self._hide_host_at = 0.0
         self._ai_line = ""
         self._ai_turn_done = True
         self._box_hide_deadline: float = 0.0
@@ -1531,12 +1210,22 @@ class OverlayWindow:
         sta_thread.Join()
 
     def _run_sta(self) -> None:
-        udf = os.path.join(tempfile.gettempdir(), "desktop_assistant_wv2")
+        # Keep the three views together but separate from legacy hosts: reusing
+        # their browser process with different settings can fail with 0x8007139F.
+        udf = os.path.join(tempfile.gettempdir(), "unhandy_overlay_wv2")
         os.makedirs(udf, exist_ok=True)
 
+        self._capture_target_hwnd()
+        # Use the actual taskbar edge (including auto-hide and side taskbars).
+        self._anchor_bottom_y = int(WinForms.Screen.PrimaryScreen.WorkingArea.Bottom) - round(14 * self._dpi_scale)
+        self._ctrl_y = max(0, self._anchor_bottom_y - self._ctrl_h)
+        self._stop_target = Activator.CreateInstance(_StopTargetType)
+        self._stop_target.MouseClick += self._on_stop_click
+        self._stop_target.MouseEnter += self._on_stop_hover
+        self._stop_target.MouseLeave += self._on_stop_leave
         self._box_host = _GlassWebViewHost(
             title="AI Response Box",
-            html=_load_box_html(),
+            html=_BOX_HTML,
             x=self._box_x,
             y=self._box_y,
             w=self._box_w,
@@ -1577,6 +1266,7 @@ class OverlayWindow:
         self._box_hwnd = self._box_host.hwnd
         self._ring_hwnd = self._ring_host.hwnd
         self._own_hwnds = {h for h in (self._ctrl_hwnd, self._box_hwnd, self._ring_hwnd) if h}
+        self._own_hwnds.add(int(self._stop_target.Handle.ToInt64()))
         self._dpi_scale = _win32_dpi_scale(self._ctrl_hwnd)
 
         if self._ctrl_hwnd and self._on_ready_hwnd:
@@ -1630,6 +1320,8 @@ class OverlayWindow:
                 self._timer.Stop()
             except Exception:
                 pass
+        if self._stop_target is not None:
+            self._stop_target.Close()
         for host in (self._ring_host, self._box_host, self._ctrl_host):
             if host is not None:
                 host.close()
@@ -1647,9 +1339,6 @@ class OverlayWindow:
 
     def show_target_ring(self, px: int, py: int, label: str = 'click') -> None:
         self.push_event("visual_ring", f"{px},{py},{label}")
-
-    def set_pointer_locked(self, locked: bool) -> None:
-        self._pointer_locked = bool(locked)
 
     def _call_on_ui(self, kind: str, payload: str = "") -> None:
         if self._ctrl_host is not None and not self._ctrl_host.form.InvokeRequired:
@@ -1692,12 +1381,17 @@ class OverlayWindow:
     # ------------------------------------------------------------------
 
     def _impl_toggle_subtitles(self) -> None:
-        self.subtitles_enabled = True
-        if self._ai_line:
+        self.subtitles_enabled = not self.subtitles_enabled
+        if self.subtitles_enabled and self._ai_line:
             self._show_box_text(self._ai_line, reset=False, complete=self._ai_turn_done)
+        elif not self.subtitles_enabled and not self._message.get('isNotice'):
+            self._hide_box()
         self._sync_ctrl(state=self._state_dict())
 
     def _impl_toggle_chatbox(self) -> None:
+        if self.chat_open and _win32_foreground_hwnd() == self._ctrl_hwnd:
+            self._sync_ctrl(closeChat=True)
+            return
         self._capture_target_hwnd()
         _win32_activate_hwnd(self._ctrl_hwnd)
         if self._ctrl_host is not None:
@@ -1708,13 +1402,14 @@ class OverlayWindow:
                 pass
         self._sync_ctrl(focusChat=True)
 
-    def _impl_toggle_mic(self) -> None:
+    def _impl_toggle_mic(self, *, editing: bool = False) -> None:
         self.mic_muted = not self.mic_muted
         self._on_toggle_mic(self.mic_muted)
         self._sync_ctrl(state=self._state_dict(), voiceInterim="")
-        self._restore_target_focus()
+        if not editing:
+            self._restore_target_focus()
 
-    def _impl_toggle_tts(self) -> None:
+    def _impl_toggle_tts(self, *, editing: bool = False) -> None:
         if self._on_toggle_tts is not None:
             try:
                 self.tts_enabled = bool(self._on_toggle_tts())
@@ -1723,7 +1418,8 @@ class OverlayWindow:
         else:
             self.tts_enabled = not self.tts_enabled
         self._sync_ctrl(state=self._state_dict())
-        self._restore_target_focus()
+        if not editing:
+            self._restore_target_focus()
 
     def _impl_toggle_screen(self) -> None:
         if self.active_model == "qwen":
@@ -1734,12 +1430,40 @@ class OverlayWindow:
         self._restore_target_focus()
 
     def _impl_toggle_actions(self) -> None:
-        if self.active_model == "qwen":
-            return
         self.actions_enabled = not self.actions_enabled
+        if self.actions_enabled:
+            self._stopping = False
+        else:
+            self._set_cursor_state('')
+            self._set_work_status("")
         self._on_toggle_actions(self.actions_enabled)
         self._sync_ctrl(state=self._state_dict())
-        self._restore_target_focus()
+        hint = "Actions resumed." if self.actions_enabled else "Actions paused. Press Alt+R to resume."
+        self._show_box_text(hint, is_notice=True, badge="ACTIONS", reset=True, hold_seconds=2.5)
+
+    def _stop_work(self) -> None:
+        if not self._work_status or self._stopping:
+            return
+        self._stopping = True
+        self.actions_enabled = False  # Never toggle a paused executor back on.
+        self._verify_count = 0
+        self._set_cursor_state('')
+        self._set_work_status("")
+        self._ai_line = ""
+        self._ai_turn_done = True
+        self._sync_ctrl(state=self._state_dict())
+        try:
+            self._on_toggle_actions(False)
+            if self._on_stop_work:
+                self._on_stop_work()
+            else:
+                self._stopping = False
+        except Exception as exc:
+            self._stopping = False
+            self._show_box_text(f"Could not stop: {exc}", is_notice=True, reset=True, hold_seconds=6)
+            return
+        self._show_box_text("Actions paused. Press Alt+R to resume.", is_notice=True,
+                            badge="STOP", reset=True, hold_seconds=2.5)
 
     def _impl_set_model(self, model: str, notify: bool = True) -> None:
         model_norm = "qwen" if model == "qwen" else "gemini"
@@ -1792,23 +1516,45 @@ class OverlayWindow:
     # WebMessage handlers (UI thread)
     # ------------------------------------------------------------------
 
+    def _on_stop_click(self, sender, args) -> None:
+        if args.Button == WinForms.MouseButtons.Left:
+            self._stop_work()
+
+    def _on_stop_hover(self, sender, args) -> None:
+        self._box_host.eval_js("document.getElementById('stop').classList.add('hover')")
+
+    def _on_stop_leave(self, sender, args) -> None:
+        self._box_host.eval_js("document.getElementById('stop').classList.remove('hover')")
+
+    def _physical_rect(self, msg: dict) -> tuple[int, int, int, int]:
+        # Round edges independently to avoid a pixel of drift at fractional DPI.
+        scale = float(msg.get('scale') or self._dpi_scale)
+        x, y = float(msg['x']), float(msg['y'])
+        left, top = round(x * scale), round(y * scale)
+        return (left, top, round((x + msg['width']) * scale) - left,
+                round((y + msg['height']) * scale) - top)
+
     def _on_box_message(self, msg: dict) -> None:
-        if msg.get("type") == "box_resize" and self._box_host is not None:
-            css_h = max(34, min(360, int(msg.get("height", 72))))
-            phys_h = max(round(54 * self._dpi_scale), round(css_h * self._dpi_scale))
-            if abs(phys_h - self._box_h) >= 2:
-                self._box_h = phys_h
-                self._box_host.set_bounds(self._box_x, self._box_y, self._box_w, self._box_h)
+        if msg.get('type') == 'stop':
+            self._stop_work()
+        elif msg.get('type') == 'stop_bounds' and self._work_status and self._stop_target is not None:
+            x, y, w, h = self._physical_rect(msg)
+            self._stop_target.SetBounds(self._box_x + x, self._box_y + y, w, h)
+            if not self._stop_target.Visible:
+                _win32_exclude_capture(int(self._stop_target.Handle.ToInt64()))
+                self._stop_target.Show()
 
     def _on_ctrl_message(self, msg: dict) -> None:
         mtype = msg.get("type")
-        if mtype == "ctrl_resize" and self._ctrl_host is not None:
-            css_h = max(self.CTRL_PILL_H_DIP, min(360, int(msg.get("height", self.CTRL_PILL_H_DIP))))
-            phys_h = round(css_h * self._dpi_scale)
-            if abs(phys_h - self._ctrl_h) >= 2:
-                self._ctrl_h = phys_h
-                self._ctrl_y = max(8, self._anchor_bottom_y - self._ctrl_h)
-                self._ctrl_host.set_bounds(self._ctrl_x, self._ctrl_y, self._ctrl_w, self._ctrl_h)
+        if mtype == "ctrl_bounds" and self._ctrl_host is not None:
+            radius = round(msg['radius'] * float(msg.get('scale') or self._dpi_scale))
+            region = (*self._physical_rect(msg), radius)
+            if region != self._prompt_region:
+                self._ctrl_host.form.ClipToPrompt(*region)
+                self._prompt_region = region
+
+        elif mtype == "chat_open":
+            self.chat_open = bool(msg.get("open"))
 
         elif mtype == "drag_begin":
             pos = WinForms.Cursor.Position
@@ -1868,9 +1614,9 @@ class OverlayWindow:
             elif kind == "toggle_chat":
                 self._impl_toggle_chatbox()
             elif kind == "toggle_mic":
-                self._impl_toggle_mic()
+                self._impl_toggle_mic(editing=bool(msg.get("editing")))
             elif kind == "toggle_tts":
-                self._impl_toggle_tts()
+                self._impl_toggle_tts(editing=bool(msg.get("editing")))
             elif kind == "toggle_screen":
                 self._impl_toggle_screen()
             elif kind == "toggle_actions":
@@ -1890,7 +1636,9 @@ class OverlayWindow:
             self._target_hwnd = fg
 
     def _restore_target_focus(self) -> None:
-        _win32_restore_focus(self._target_hwnd, self._own_hwnds)
+        # An empty prompt can time out after the user has switched applications.
+        if _win32_foreground_hwnd() == self._ctrl_hwnd:
+            _win32_restore_focus(self._target_hwnd, self._own_hwnds)
 
     def _set_user_typing(self, active: bool) -> None:
         if self._on_user_typing:
@@ -1903,20 +1651,6 @@ class OverlayWindow:
         if sys.platform != "win32":
             return
         user32 = ctypes.windll.user32
-        user32.CallNextHookEx.restype = ctypes.c_ssize_t
-        user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM]
-        user32.SetWindowsHookExW.restype = ctypes.c_void_p
-        user32.SetWindowsHookExW.argtypes = [ctypes.c_int, _MOUSE_HOOK_PROC, ctypes.c_void_p, ctypes.wintypes.DWORD]
-
-        @_MOUSE_HOOK_PROC
-        def _mouse_proc(nCode, wParam, lParam):
-            if nCode >= 0 and self._pointer_locked and not self._stop_event.is_set():
-                info = ctypes.cast(lParam, ctypes.POINTER(_MSLLHOOKSTRUCT)).contents
-                if not (info.flags & LLMHF_INJECTED):
-                    return 1
-            return user32.CallNextHookEx(None, nCode, wParam, lParam)
-
-        hhk = user32.SetWindowsHookExW(WH_MOUSE_LL, _mouse_proc, None, 0)
         self._hotkey_tid = int(ctypes.windll.kernel32.GetCurrentThreadId())
         for hk_id, mod, vk, _ in HOTKEYS:
             user32.RegisterHotKey(None, hk_id, mod, vk)
@@ -1930,12 +1664,6 @@ class OverlayWindow:
                             self.push_event("hotkey", action_name)
                             break
         finally:
-            self._pointer_locked = False
-            if hhk:
-                try:
-                    user32.UnhookWindowsHookEx(hhk)
-                except Exception:
-                    pass
             for hk_id, _, _, _ in HOTKEYS:
                 try:
                     user32.UnregisterHotKey(None, hk_id)
@@ -1964,6 +1692,28 @@ class OverlayWindow:
         if self._ctrl_host and self._ctrl_host.ready:
             self._ctrl_host.eval_js(f"window.__ctrlSync({json.dumps(patch)})")
 
+    def _set_work_status(self, label: str) -> None:
+        if label == self._work_status or (label and self._stopping):
+            return
+        self._work_status = label
+        if not label and self._stop_target is not None:
+            self._stop_target.Hide()
+        self._render_box()
+
+    def _render_box(self, *, reset: bool = False) -> None:
+        if not self._box_host:
+            return
+        visible = bool(self._work_status or self._message)
+        if visible and not self._box_visible:
+            self._hide_host_at = 0.0
+            self._box_host.show()
+        elif self._box_visible and not visible:
+            # Leave the click-through host up for the exit transition only.
+            self._hide_host_at = time.monotonic() + .23
+        self._box_visible = visible
+        payload = dict(self._message, visible=visible, status=self._work_status, reset=reset)
+        self._box_host.eval_js(f"window.__boxUpdate({json.dumps(payload)})")
+
     def _show_box_text(
         self,
         text: str,
@@ -1973,41 +1723,40 @@ class OverlayWindow:
         reset: bool = False,
         complete: bool = True,
         hold_seconds: float = 14.0,
+        instant: bool = False,
     ) -> None:
-        if not text or not self._box_host:
+        if not text:
             return
-        if not self._box_visible:
-            self._box_visible = True
-            self._box_host.show()
         self._box_hide_deadline = time.monotonic() + hold_seconds
-        payload = {
-            "visible": True,
+        self._message = {
             "text": text,
             "isNotice": is_notice,
             "badgeText": badge,
-            "reset": reset,
             "complete": complete,
+            "instant": instant,
         }
-        self._box_host.eval_js(f"window.__boxUpdate({json.dumps(payload)})")
+        self._render_box(reset=reset)
 
     def _hide_box(self) -> None:
-        if not self._box_visible or not self._box_host:
-            return
-        self._box_visible = False
         self._box_hide_deadline = 0.0
-        self._box_host.eval_js("window.__boxUpdate({visible: false})")
-        self._box_host.hide()
+        if self._message:
+            self._message = {}
+            self._render_box()
 
     def _position_cursor_state(self) -> None:
-        pos = WinForms.Cursor.Position
-        xy = (int(pos.X), int(pos.Y))
+        xy = self._agent_xy
         if xy != self._cursor_xy:
             self._cursor_xy = xy
             half = self._ring_size // 2
             self._ring_host.move(xy[0] - half, xy[1] - half)
 
     def _set_cursor_state(self, state: str) -> None:
-        if not self._ring_host or self._ring_html == _RING_HTML or state == self._cursor_state:
+        if not self._ring_host:
+            return
+        if not state and self._ring_hide_deadline and not self._cursor_state:
+            self._ring_hide_deadline = 0.0
+            self._ring_host.hide()
+        if self._ring_html == _RING_HTML or state == self._cursor_state:
             return
         self._cursor_state = state
         self._cursor_xy = None
@@ -2016,13 +1765,19 @@ class OverlayWindow:
         if state:
             self._position_cursor_state()
             self._ring_host.show()
-            if self._cursor_audio:
+            if self._cursor_audio and state != 'move':
                 self._cursor_fx.play_sound(state)
         else:
             self._ring_host.hide()
 
     def _flash_ring(self, px: int, py: int, label: str = 'click') -> None:
-        if not self._ring_host:
+        if not self._ring_host or not self.actions_enabled:
+            return
+        self._agent_xy = (px, py)
+        if label == 'glide':
+            # Move the host only; keep a single decoded arrow throughout the glide.
+            self._set_cursor_state('move')
+            self._ring_hide_deadline = time.monotonic() + .65
             return
         if label == 'type start':
             if self._cursor_state == 'type':
@@ -2035,10 +1790,7 @@ class OverlayWindow:
                 self._ring_hide_deadline = time.monotonic() + .24
             return
         self._cursor_state = ''
-        self._cursor_xy = None
-        lx = px - self._ring_size // 2
-        ly = py - self._ring_size // 2
-        self._ring_host.move(lx, ly)
+        self._position_cursor_state()
         self._ring_host.show()
         cue = self._cursor_fx.event_name(label) if self._cursor_fx else 'click'
         self._ring_host.eval_js(f"window.__ringPing({json.dumps(cue)})")
@@ -2086,6 +1838,9 @@ class OverlayWindow:
         now = time.monotonic()
         if self._box_visible and self._box_hide_deadline and now >= self._box_hide_deadline:
             self._hide_box()
+        if self._hide_host_at and now >= self._hide_host_at and self._box_host:
+            self._hide_host_at = 0.0
+            self._box_host.hide()
 
         if self._cursor_state:
             self._position_cursor_state()
@@ -2101,16 +1856,25 @@ class OverlayWindow:
             self._refresh_tpm_metric()
 
     def _handle_event(self, kind: str, payload: str) -> None:
+        if kind in ('user_text', 'user_transcript') or (kind == 'status' and payload in ('ready', 'live')):
+            self._stopping = False
+        if self._stopping and kind in ('action_log', 'ai_transcript', 'cursor_verify', 'decision_check', 'visual_ring'):
+            return
         if kind == 'cursor_verify':
             self._verify_count = max(0, self._verify_count + (1 if payload == 'start' else -1))
             if self._verify_count:
                 self._set_cursor_state('verifying')
-            elif self._cursor_state == 'verifying':
-                self._set_cursor_state('')
+                self._set_work_status('Verifying…')
+            else:
+                if self._cursor_state == 'verifying':
+                    self._set_cursor_state('')
+                if self._work_status == 'Verifying…':
+                    self._set_work_status('Thinking…' if not self._ai_turn_done else '')
             return
         if kind in ('error','actions_paused','interrupted','turn_complete'):
             self._verify_count = 0
             self._set_cursor_state('')
+            self._set_work_status('')
         elif kind == 'status':
             if payload in ('thinking','verifying'):
                 self._set_cursor_state(payload)
@@ -2137,6 +1901,12 @@ class OverlayWindow:
         elif kind == "_cmd_toggle_qwen_thinking":
             self._impl_toggle_qwen_thinking()
         elif kind == "status":
+            work_labels = {
+                'thinking': 'Thinking…', 'working': 'Working…', 'executing': 'Executing…',
+                'verifying': 'Verifying…', 'watching': 'Watching…', 'planning': 'Planning…',
+                'responding': 'Responding…', 'speaking': 'Speaking…', 'processing': 'Processing…',
+            }
+            self._set_work_status(work_labels.get(payload.strip().lower(), ''))
             dot_map = {
                 "live": ("Live", "live"),
                 "ready": ("Ready", "ready"),
@@ -2174,6 +1944,7 @@ class OverlayWindow:
         elif kind == "user_text":
             self._ai_line = ""
             self._ai_turn_done = False
+            self._hide_box()
 
         elif kind == "voice_interim":
             self._sync_ctrl(voiceInterim=payload)
@@ -2183,11 +1954,13 @@ class OverlayWindow:
 
         elif kind == "user_transcript":
             if payload:
-                self._sync_ctrl(voiceFinal=payload)
+                self._sync_ctrl(voiceDelta=payload)
             if self.chat_open and payload:
                 self._sync_ctrl(feedAdd={"role": "user", "text": payload})
 
         elif kind == "ai_transcript":
+            if self._work_status and not self._verify_count:
+                self._set_work_status('Responding…')
             reset = self._ai_turn_done or not self._ai_line
             if reset:
                 self._ai_line = payload
@@ -2207,6 +1980,7 @@ class OverlayWindow:
 
         elif kind == "turn_complete":
             self._ai_turn_done = True
+            self._sync_ctrl(endSpeech=True)
             if self.subtitles_enabled and self._ai_line:
                 self._show_box_text(
                     self._ai_line,
@@ -2220,10 +1994,23 @@ class OverlayWindow:
 
         elif kind == "interrupted":
             self._ai_turn_done = True
+            self._sync_ctrl(endSpeech=True)
+            if self._ai_line and self.subtitles_enabled:
+                self._show_box_text(self._ai_line, hold_seconds=3, instant=True)
             if self.chat_open:
                 self._sync_ctrl(feedFinish=True)
 
         elif kind == "action_log":
+            if self.actions_enabled:
+                tool = payload.partition('(')[0].removeprefix('local:').strip()
+                label = {
+                    'click': 'Clicking…', 'drag': 'Dragging…', 'scroll': 'Scrolling…',
+                    'type_text': 'Typing…', 'move_mouse': 'Moving…', 'wait': 'Waiting…',
+                    'open_url': 'Opening…', 'open_app': 'Opening…', 'read_file': 'Reading…',
+                    'write_file': 'Writing…', 'observe_ui': 'Reading…', 'req_frame': 'Looking…',
+                    'run_command': 'Running…', 'finish_task': 'Finishing…',
+                }.get(tool, 'Executing…')
+                self._set_work_status(label)
             short = payload[:24] + ("…" if len(payload) > 24 else "")
             self._sync_ctrl(status=f"Working · {short}", statusDot="working")
             if self.chat_open:
@@ -2236,8 +2023,9 @@ class OverlayWindow:
                 self._sync_ctrl(status="Verified", statusDot="live")
 
         elif kind == "actions_paused":
-            self._pointer_locked = False
             self.actions_enabled = False
+            self._ai_line = ""
+            self._ai_turn_done = True
             self._sync_ctrl(state=self._state_dict())
             self._show_box_text(
                 "Actions paused (Esc kill switch).",
@@ -2324,23 +2112,7 @@ class OverlayWindow:
                         hold_seconds=2.8,
                     )
             elif payload == "toggle_actions":
-                self.actions_enabled = not self.actions_enabled
-                if not self.actions_enabled:
-                    self._pointer_locked = False
-                if self._on_toggle_actions is not None:
-                    try:
-                        self._on_toggle_actions(self.actions_enabled)
-                    except Exception:
-                        pass
-                self._sync_ctrl(state=self._state_dict())
-                self._show_box_text(
-                    f"Actions: {'RESUMED' if self.actions_enabled else 'PAUSED'} (Alt+R)",
-                    is_notice=True,
-                    badge="ACTIONS",
-                    reset=True,
-                    complete=True,
-                    hold_seconds=2.5,
-                )
+                self._impl_toggle_actions()
             elif payload == "toggle_tts":
                 self._impl_toggle_tts()
             elif payload == "toggle_thinking":
@@ -2358,7 +2130,6 @@ class OverlayWindow:
                 elif self._on_cycle_effort is not None:
                     self.push_event("hotkey", "cycle_effort")
             elif payload == "quit":
-                self._pointer_locked = False
                 self._stop_event.set()
                 self._shutdown_on_ui_thread()
                 self._on_quit()

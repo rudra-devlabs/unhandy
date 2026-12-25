@@ -218,12 +218,13 @@ class Offline(unittest.TestCase):
 
     def test_zero_native_events_is_failure(self):
         self.native.SendInput.return_value = 0
-        res = actions.DesktopActionExecutor().execute('press_key',{'key':'a'})
+        with patch('agent_input.independent_mode', return_value=False):
+            res = actions.DesktopActionExecutor().execute('press_key',{'key':'a'})
         self.assertNotEqual(res['status'], 'ok')
 
     def test_non_bmp_keystrokes_are_utf16(self):
         sent = []
-        with patch('actions._send_inputs', side_effect=lambda items: sent.extend(x.ki.wScan for x in items if not x.ki.dwFlags & actions.KEYEVENTF_KEYUP)):
+        with patch('agent_input.independent_mode', return_value=False), patch('actions._send_inputs', side_effect=lambda items: sent.extend(x.ki.wScan for x in items if not x.ki.dwFlags & actions.KEYEVENTF_KEYUP)):
             actions.DesktopActionExecutor()._type_unicode('\U0001f600')
         self.assertEqual(sent,[0xD83D,0xDE00])
 

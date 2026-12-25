@@ -35,7 +35,13 @@ def recovery_command(text):
     return None
 
 
+class LedgerConflict(RuntimeError):
+    """Another session committed a newer version of the same task."""
+
+
 class Ledger:
+    engine = 'hybrid'
+
     def __init__(self, path, goal, resume=None):
         if str(path) != ':memory:':
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -50,11 +56,17 @@ class Ledger:
         if resume is None:
             self.id = uuid4().hex
             self.goal = goal
-            self.state = dict(required=requirements(goal), delivered=[], corrections=[],
+            self.state = dict(engine=self.engine, required=requirements(goal), delivered=[], corrections=[],
                               verified=[], failed=[], consecutive=0, handoff='', pending=None, status='running')
         else:
             tid, correction = resume
-            row = self.db.execute('SELECT id,goal,state,version FROM tasks WHERE id=? OR ?="" ORDER BY updated DESC LIMIT 1', (tid, tid)).fetchone()
+            # Legacy rows belong to Hybrid. A bare resume picks the most recent
+            # unfinished task, while a correction can also reopen a finished one.
+            row = self.db.execute('''SELECT id,goal,state,version FROM tasks
+                WHERE (id=? OR ?='') AND coalesce(json_extract(state,'$.engine'),'hybrid')=?
+                AND json_extract(state,'$.status')!='conversation'
+                AND (? OR json_extract(state,'$.status')!='done') ORDER BY updated DESC LIMIT 1''',
+                (tid, tid, self.engine, bool(tid or (correction and correction.lower() not in ('confirmed applied', 'confirmed not applied'))))).fetchone()
             if not row:
                 self.db.close()
                 raise LookupError('No saved task to resume')
@@ -74,7 +86,11 @@ class Ledger:
                     if re.search(r"(?:don't|do not|skip|no need to) (?:the )?" + key + r'\b', correction, re.I) and key in self.state['required']:
                         self.state['required'].remove(key)
             self.state['status'] = 'running'
+        self.prepare(resume)
         self.save()
+
+    def prepare(self, resume):
+        """Engine-specific state initialized in the same transaction as the goal."""
 
     def save(self):
         data = json.dumps(self.state, ensure_ascii=False)
@@ -83,7 +99,7 @@ class Ledger:
                 cur = self.db.execute('UPDATE tasks SET state=?, updated=?, version=version+1 WHERE id=? AND version=?',
                                       (data, time.time_ns(), self.id, self.version))
                 if not cur.rowcount:
-                    raise RuntimeError('Task changed in another session; reload before proceeding')
+                    raise LedgerConflict('Task changed in another session; reload before proceeding')
             else:
                 self.db.execute('INSERT INTO tasks VALUES (?,?,?,?,1)', (self.id, self.goal, data, time.time_ns()))
         self.version += 1
@@ -122,12 +138,12 @@ class Ledger:
         if key not in self.state['required']:
             self.state['required'].append(key)
 
-    def begin(self, step):
+    def begin(self, step, **metadata):
         if self.state['pending']:
             raise RuntimeError('Unreconciled previous action')
         if step.tool in READS or (step.tool == 'clipboard' and step.args.get('action') == 'get'):
             return
-        self.state['pending'] = dict(tool=step.tool, args=self.store(step.args))
+        self.state['pending'] = dict(tool=step.tool, args=self.store(step.args), **metadata)
         self.save()
 
     def resolve_pending(self, correction):

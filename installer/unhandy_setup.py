@@ -27,12 +27,15 @@ REPO_URL = "https://github.com/rudra-devlabs/unhandy"
 # Never copies .env, .env.hybrid.backup, logs/, edit/, or local experiments.
 RUNTIME_FILES = [
     "actions.py",
+    "agent_input.py",
+    "chotu_tts_fallback.py",
     "decision_verifier.py",
     "desktop_tools.py",
     "free_drive_cli.py",
     "hybrid_engine.py",
     "live_client.py",
     "live_grounder.py",
+    "live_ledger.py",
     "live_tts.py",
     "live_web.py",
     "local_matcher.py",
@@ -45,9 +48,12 @@ RUNTIME_FILES = [
     "request_control.py",
     "requirements.txt",
     "README.md",
+    "screen_capture.py",
     "screen_space.py",
+    "selection_overlay.py",
     "session_logger.py",
     "session_report.py",
+    "stt_vocab.py",
     "task_ledger.py",
     "terminal_tui.py",
     "transcribe_client.py",
@@ -57,6 +63,7 @@ RUNTIME_FILES = [
     ".env.example",
 ]
 RUNTIME_DIRS = [
+    "chotu_assets",
     "unhandy_assets",
     "viewer_static",
 ]
@@ -162,6 +169,7 @@ def _write_env_file(dest: Path, api_key: str) -> None:
         "DECISION_VERIFIER_ENABLED=false",
         "SCREEN_FPS=1.5",
         "SUBTITLES_ENABLED=true",
+        "UNHANDY_INPUT_MODE=independent",
         "UNHANDY_CURSOR=chrome",
         "UNHANDY_CURSOR_SOUND=on",
         "",

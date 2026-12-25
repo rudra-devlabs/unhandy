@@ -13,11 +13,11 @@ if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 New-Item -ItemType Directory -Path $Stage -Force | Out-Null
 
 $Files = @(
-  "actions.py","decision_verifier.py","desktop_tools.py","free_drive_cli.py",
-  "hybrid_engine.py","live_client.py","live_grounder.py","live_tts.py","live_web.py",
+  "actions.py","agent_input.py","chotu_tts_fallback.py","decision_verifier.py","desktop_tools.py","free_drive_cli.py",
+  "hybrid_engine.py","live_client.py","live_grounder.py","live_ledger.py","live_tts.py","live_web.py",
   "local_matcher.py","local_verify.py","loop_manager.py","main.py","memory_store.py","overlay_ui.py","qwen_client.py",
-  "request_control.py","requirements.txt","README.md","screen_space.py",
-  "session_logger.py","session_report.py","task_ledger.py","terminal_tui.py",
+  "request_control.py","requirements.txt","README.md","screen_capture.py","screen_space.py","selection_overlay.py",
+  "session_logger.py","session_report.py","stt_vocab.py","task_ledger.py","terminal_tui.py",
   "transcribe_client.py","ui_grounding.py","viewer.py","windows_cursor.py",".env.example"
 )
 foreach ($f in $Files) {
@@ -25,7 +25,7 @@ foreach ($f in $Files) {
   if (Test-Path $src) { Copy-Item $src (Join-Path $Stage $f) -Force }
 }
 
-foreach ($d in @("unhandy_assets","viewer_static")) {
+foreach ($d in @("chotu_assets","unhandy_assets","viewer_static")) {
   $src = Join-Path $Root $d
   $dst = Join-Path $Stage $d
   if (Test-Path $src) {

@@ -144,7 +144,9 @@ def _resolve_point(element_id: int | None, nx: int | None, ny: int | None) -> tu
 
 def _build_executor() -> tuple[DesktopActionExecutor, DesktopToolbox]:
     toolbox = DesktopToolbox(workspace_dir=ROOT)
-    executor = DesktopActionExecutor(toolbox=toolbox)
+    # Each standalone CLI invocation is a fresh process. Its explicit keyboard
+    # commands address the focused control; the long-lived agent pins its own.
+    executor = DesktopActionExecutor(toolbox=toolbox, use_focused_control=True)
     toolbox._key_tapper = executor.tap_key
     return executor, toolbox
 
